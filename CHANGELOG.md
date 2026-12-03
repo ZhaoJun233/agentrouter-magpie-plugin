@@ -2,13 +2,14 @@
 
 [使用说明](<README.md>) · [优化设计与兼容边界](<docs/OPTIMIZATION.md>)
 
-本页记录源码行为，当前已发布版本为 **0.1.11**（含未发布变更 `Unreleased`）。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+本页记录源码行为，当前版本为 **0.1.12**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
 
-## Unreleased
+## 0.1.12 — 2026-12-03
 
 - 修复 [Issue #21](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/21)：`signIn()` 将 `POST /api/user/login` 返回的占位零值（`quota === 0 && used_quota === 0`）识别为无有效余额（同时保留真实耗尽账号 `quota === 0 && used_quota > 0` 与正余额零消耗账号 `quota > 0 && used_quota === 0` 的正常展示），防止将缓存余额覆写成 `$0.00 / $0.00`。
 - `balance()` 与 `usageOf()` 在登录未提供有效余额时保留前置 `blocked` / `expired` 错误原因：已确认被阿里云 WAF 拦截时不重复撞 WAF，直接回退 `spendOf()` 并明确提示“未覆写为 $0.00”（由 magpie 保留上次有效读数）；仅在非 WAF 失败且登录返回 `Set-Cookie: session=...` 时，使用新会话 Cookie（不带过期 `accessToken`）补查一次 `/api/user/self`（`userHeaders` 同步优化为无令牌时省略空的 `Authorization` 头）。
 - 在 [usage.test.mjs](<usage.test.mjs>) 新增 5 组回归用例，并同步更新 [README.md](<README.md>) 余额说明。
+- npm 安装示例、当前登录流程与升级指南固定到 0.1.12；包含提交 `bec3cfd` 的登录占位零值与 WAF 错误透传修复，GitHub Release 附带完整 tarball 与 `SHA256SUMS`。
 
 ## 0.1.11 — 2026-12-03
 
