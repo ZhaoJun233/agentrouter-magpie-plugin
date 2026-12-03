@@ -387,7 +387,9 @@ function siteName(auth) {
 // WAF when the account has one.
 function userHeaders(provider, auth) {
   const h = headersOf(provider, auth);
-  h.Authorization = userToken(auth);
+  const token = userToken(auth);
+  if (token) h.Authorization = token;
+  else delete h.Authorization;
   delete h["Content-Type"];
   if (userId(auth)) h["New-Api-User"] = userId(auth);
   const cookie = parseCookies(cookieText(auth));
@@ -663,20 +665,21 @@ async function storedKeyOf(base, token, id, keyId) {
   }
 }
 
-// signIn is one POST to the site's login route, and it is the whole feature:
-// the login response carries both the day's check-in and the balance.
+// signIn is one POST to the site's login route, and it handles both the day's
+// check-in and (when populated) the balance fallback.
 //
 // The vendor grants its daily credit at sign-in rather than through a route
 // of its own — its front end says "签到成功，新增额度已到账" when the login
-// response has checked_in — and that same response carries quota and
-// used_quota, the account's balance. So one call does both jobs, and it is
-// also the only way to read the balance from a server: /api/user/self, the
-// route New API normally reads it from, is the one this site's WAF answers
-// with a slider captcha, while /api/user/login is left alone.
+// response has checked_in. The login response may also carry quota and
+// used_quota, though on deployments that omit quota fields in the login struct
+// both return placeholder zero values (`quota: 0, used_quota: 0`), which must
+// not be trusted as a `$0.00` balance. When populated, signIn also surfaces the
+// response's `session` cookie and `userId` in memory for an optional non-WAF
+// `/api/user/self` lookup.
 //
-// It answers {ok, checkedIn?, balance?, why?}. The caller decides whether a
-// false `ok` is the account's to fix (wrong password) or nobody's (the site
-// is down), so the reasons stay distinguishable here.
+// It answers {ok, checkedIn?, balance?, name?, session?, userId?, why?}. The
+// caller decides whether a false `ok` is the account's to fix (wrong password)
+// or nobody's (the site is down), so the reasons stay distinguishable here.
 async function signIn(provider, auth) {
   const user = String(meta(auth, "username") ?? "").trim();
   const pass = String(meta(auth, "password") ?? "");
@@ -711,14 +714,25 @@ async function signIn(provider, auth) {
   const d = json.data ?? {};
   const quota = quotaNumber(d.quota);
   const used = quotaNumber(d.used_quota);
+  const hasUsableQuota =
+    Number.isFinite(quota) && Number.isFinite(used) && !(quota === 0 && used === 0);
   const balance =
-    Number.isFinite(quota) && Number.isFinite(used)
+    hasUsableQuota
       ? { quota, used, name: d.username ?? d.display_name ?? "" }
       : undefined;
   if (balance) balance.total = balance.quota + balance.used;
+  const session = sessionOf(res);
+  const loginUserId = d.id != null ? String(d.id).trim() : "";
   // `checked_in: true` means *this* sign-in granted the day's credit. A false
   // means no new grant; a missing/non-boolean marker proves nothing.
-  return { ok: true, checkedIn: d.checked_in, balance, name: d.username ?? d.display_name ?? "" };
+  return {
+    ok: true,
+    checkedIn: d.checked_in,
+    balance,
+    name: d.username ?? d.display_name ?? "",
+    ...(session ? { session } : {}),
+    ...(loginUserId ? { userId: loginUserId } : {}),
+  };
 }
 
 // Try the read-only user endpoint first, then password sign-in. Preserve
@@ -728,7 +742,25 @@ async function balance(provider, auth) {
   if (viaToken.ok) return viaToken;
   const viaLogin = await signIn(provider, auth);
   if (viaLogin.ok && viaLogin.balance) return { ok: true, balance: viaLogin.balance };
-  if (viaLogin.ok) return { ok: false, why: "no-quota" };
+  if (viaLogin.ok) {
+    if (viaToken.blocked) return { ...viaToken, loginNoQuota: true };
+    if (viaLogin.session) {
+      const sessionAuth = {
+        metadata: {
+          site: meta(auth, "site"),
+          siteURL: meta(auth, "siteURL"),
+          headers: meta(auth, "headers"),
+          cookie: `session=${viaLogin.session}`,
+          userId: viaLogin.userId || userId(auth),
+        },
+      };
+      const viaSession = await balanceByToken(provider, sessionAuth);
+      if (viaSession.ok) return viaSession;
+      if (viaSession.blocked) return { ...viaSession, loginNoQuota: true };
+    }
+    if (viaToken.expired) return { ...viaToken, loginNoQuota: true };
+    return { ok: false, why: "no-quota" };
+  }
   // Report the reason the user can act on: a wrong password outranks a
   // captcha, and a missing password means the token route's failure is the
   // real one.
@@ -830,7 +862,7 @@ async function usageOf(getAuth, provider) {
     const spend = await spendOf(provider, auth);
     if (spend.ok) {
       const reason = b.blocked
-        ? "余额接口被滑动验证码拦截"
+        ? (b.loginNoQuota ? "余额接口被滑动验证码拦截，且登录响应未返回有效额度" : "余额接口被滑动验证码拦截")
         : b.expired ? "站点拒绝了余额查询凭据，请核对用户名密码或访问令牌" : "余额接口未返回可用余额";
       return {
         error: `AgentRouter：累计消耗 $${spend.spent.toFixed(2)}；剩余额度未知（${reason}）。读取余额需有效的 Cookie/访问令牌和用户 ID，或站点用户名密码；Cookie 不能保证通过验证码`,
@@ -841,7 +873,9 @@ async function usageOf(getAuth, provider) {
       b.expired
         ? "AgentRouter：站点拒绝了凭据，请核对用户名密码、访问令牌或 Cookie 及用户 ID"
         : b.blocked
-          ? "AgentRouter：余额接口被滑动验证码拦截，剩余额度未知。Cookie 不能保证通过验证码；可尝试有效的站点用户名密码读取余额"
+          ? (b.loginNoQuota
+            ? "AgentRouter：余额接口被滑动验证码拦截，且登录响应未返回有效额度，剩余额度未知（未覆写为 $0.00）"
+            : "AgentRouter：余额接口被滑动验证码拦截，剩余额度未知。Cookie 不能保证通过验证码；可尝试有效的站点用户名密码读取余额")
           : b.why === "no-token"
             ? "AgentRouter：账号里没有访问令牌，也没有浏览器 Cookie，无法读取余额（个人设置 → 访问令牌）"
             : b.why === "no-quota"

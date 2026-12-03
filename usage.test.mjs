@@ -308,3 +308,135 @@ test('Malformed account and billing amounts stay unknown', async () => {
   assert.match(usage.error, /没有返回额度字段/);
   assert.equal(usage.balance, undefined);
 });
+
+test('WAF-blocked self with placeholder 0/0 login quota falls back to spend without overwriting to $0.00', async () => {
+  const { usage, calls } = await readUsage(
+    { metadata: { accessToken: 'example', userId: '123456', username: 'github_xxxxxx', password: 'example' } },
+    [
+      new Response('<!doctype html><meta name="aliyun_waf_aa" content="abc"><html>slider</html>'),
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: { id: 123456, username: 'github_xxxxxx', quota: 0, used_quota: 0, request_count: 0 },
+        }),
+        { headers: { 'Set-Cookie': 'session=fresh-session; Path=/; HttpOnly' } },
+      ),
+      json({ success: true, data: { quota: 150000000 } }),
+    ],
+  );
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0].url.endsWith('/api/user/self'));
+  assert.ok(calls[1].url.endsWith('/api/user/login'));
+  assert.ok(calls[2].url.endsWith('/api/log/self/stat'));
+  assert.equal(usage.balance, undefined);
+  assert.deepEqual(usage.windows, []);
+  assert.match(usage.error, /累计消耗 \$300\.00/);
+  assert.match(usage.error, /滑动验证码拦截/);
+  assert.match(usage.error, /登录响应未返回有效额度/);
+});
+
+test('WAF-blocked self with placeholder 0/0 login quota and no spend reports WAF without suggesting password login', async () => {
+  const { usage, calls } = await readUsage(
+    { metadata: { accessToken: 'example', userId: '123456', username: 'github_xxxxxx', password: 'example' } },
+    [
+      new Response('<!doctype html><html>waf</html>'),
+      json({ success: true, data: { id: 123456, username: 'github_xxxxxx', quota: 0, used_quota: 0, request_count: 0 } }),
+      json({ success: false }),
+    ],
+  );
+  assert.equal(calls.length, 3);
+  assert.equal(usage.balance, undefined);
+  assert.deepEqual(usage.windows, []);
+  assert.match(usage.error, /滑动验证码拦截/);
+  assert.match(usage.error, /未覆写为 \$0\.00/);
+  assert.doesNotMatch(usage.error, /可尝试有效的站点用户名密码/);
+});
+
+test('Non-WAF placeholder 0/0 login quota uses Set-Cookie session to read /api/user/self', async () => {
+  // 1) Password-only (no prior token)
+  {
+    const { usage, calls } = await readUsage(
+      { metadata: { username: 'example', password: 'example' } },
+      [
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { id: 123456, username: 'github_xxxxxx', quota: 0, used_quota: 0, request_count: 0 },
+          }),
+          { headers: { 'Set-Cookie': 'session=fresh-session; Path=/; HttpOnly' } },
+        ),
+        json({ success: true, data: { quota: 100000000, used_quota: 150000000, username: 'github_xxxxxx' } }),
+      ],
+    );
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].url.endsWith('/api/user/login'));
+    assert.ok(calls[1].url.endsWith('/api/user/self'));
+    assert.equal(calls[1].headers.Cookie, 'session=fresh-session');
+    assert.equal(calls[1].headers['New-Api-User'], '123456');
+    assert.equal(calls[1].headers.Authorization, undefined);
+    assert.equal(usage.balance, '$200.00');
+    assert.equal(usage.windows[0].amount, 300);
+    assert.equal(usage.windows[0].limit, 500);
+  }
+
+  // 2) Expired accessToken (non-WAF failure)
+  {
+    const { usage, calls } = await readUsage(
+      { metadata: { accessToken: 'stale-token', userId: '999', username: 'example', password: 'example' } },
+      [
+        json({ success: false, message: 'access token 无效' }),
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { id: 123456, username: 'github_xxxxxx', quota: 0, used_quota: 0, request_count: 0 },
+          }),
+          { headers: { 'Set-Cookie': 'session=fresh-session; Path=/; HttpOnly' } },
+        ),
+        json({ success: true, data: { quota: 100000000, used_quota: 150000000, username: 'github_xxxxxx' } }),
+      ],
+    );
+    assert.equal(calls.length, 3);
+    assert.ok(calls[2].url.endsWith('/api/user/self'));
+    assert.equal(calls[2].headers.Cookie, 'session=fresh-session');
+    assert.equal(calls[2].headers['New-Api-User'], '123456');
+    assert.equal(calls[2].headers.Authorization, undefined);
+    assert.equal(usage.balance, '$200.00');
+    assert.equal(usage.windows[0].amount, 300);
+    assert.equal(usage.windows[0].limit, 500);
+  }
+});
+
+test('Non-WAF placeholder 0/0 login follow-up /api/user/self hitting WAF falls back to spend', async () => {
+  const { usage, calls } = await readUsage(
+    { key: 'sk-example', metadata: { username: 'example', password: 'example' } },
+    [
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: { id: 123456, username: 'github_xxxxxx', quota: 0, used_quota: 0, request_count: 0 },
+        }),
+        { headers: { 'Set-Cookie': 'session=fresh-session; Path=/; HttpOnly' } },
+      ),
+      new Response('<!doctype html><meta name="aliyun_waf_aa" content="abc">'),
+      json({ total_usage: 12345 }),
+    ],
+  );
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0].url.endsWith('/api/user/login'));
+  assert.ok(calls[1].url.endsWith('/api/user/self'));
+  assert.ok(calls[2].url.endsWith('/v1/dashboard/billing/usage'));
+  assert.equal(usage.balance, undefined);
+  assert.deepEqual(usage.windows, []);
+  assert.match(usage.error, /累计消耗 \$123\.45/);
+  assert.match(usage.error, /滑动验证码拦截/);
+});
+
+test('Positive balance with zero spend from password login remains valid', async () => {
+  const { usage } = await readUsage(
+    { metadata: { username: 'example', password: 'example' } },
+    [json({ success: true, data: { quota: 50000000, used_quota: 0, username: 'fresh_user' } })],
+  );
+  assert.equal(usage.balance, '$100.00');
+  assert.equal(usage.plan, 'fresh_user');
+  assert.equal(usage.windows[0].display, '$100.00 / $100.00');
+});
