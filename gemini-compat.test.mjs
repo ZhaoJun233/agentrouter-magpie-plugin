@@ -1,0 +1,343 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import plugin, { _internal } from "./index.mjs";
+import { prepareRequest } from "./request.mjs";
+import { explainResponse } from "./response.mjs";
+
+const SYNTHETIC_MODELS = [
+  { id: "gemini-4-neon", object: "model", owned_by: "custom", supported_endpoint_types: ["gemini", "openai"] },
+  { id: "gemini-4-carbon", object: "model", owned_by: "custom", supported_endpoint_types: ["gemini", "openai"] },
+  { id: "gpt-6.2-sol", object: "model", owned_by: "custom", supported_endpoint_types: ["openai"] },
+  { id: "deepseek-v4.1-flash", object: "model", owned_by: "custom", supported_endpoint_types: ["openai", "anthropic"] },
+];
+
+test("modelsOf maps Gemini models to @ai-sdk/google v1beta with 1M context, vision, and variants while keeping non-Gemini Responses", async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), headers: new Headers(init?.headers) });
+    return Response.json({ data: SYNTHETIC_MODELS, success: true });
+  };
+
+  const p = await plugin();
+  const orgModels = await p.provider.models({}, { auth: { key: "sk-synthetic-model-key" } });
+  assert.equal(seen[0].url, "https://agentrouter.org/v1/models");
+  assert.equal(seen[0].headers.get("authorization"), "Bearer sk-synthetic-model-key");
+
+  const neon = orgModels["gemini-4-neon"];
+  assert.deepEqual(neon.api, { id: "gemini-4-neon", url: "https://agentrouter.org/v1beta", npm: "@ai-sdk/google" });
+  assert.equal(neon.responses, undefined);
+  assert.equal(neon.also, undefined);
+  assert.deepEqual(neon.limit, { context: 1048576, output: 65536 });
+  assert.equal(neon.capabilities.reasoning, true);
+  assert.equal(neon.capabilities.toolcall, true);
+  assert.equal(neon.capabilities.input.image, true);
+  assert.equal(neon.capabilities.input.pdf, true);
+  assert.deepEqual(Object.keys(neon.variants), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(neon.endpoints, ["gemini", "openai"]);
+
+  const carbon = orgModels["gemini-4-carbon"];
+  assert.deepEqual(carbon.api, { id: "gemini-4-carbon", url: "https://agentrouter.org/v1beta", npm: "@ai-sdk/google" });
+  assert.equal(carbon.responses, undefined);
+  assert.deepEqual(carbon.limit, { context: 1048576, output: 32768 });
+  assert.deepEqual(Object.keys(carbon.variants), ["low", "medium", "high"]);
+
+  const gpt = orgModels["gpt-6.2-sol"];
+  assert.equal(gpt.responses, true);
+  assert.equal(gpt.api, undefined);
+  assert.equal(gpt.capabilities.reasoning, true);
+
+  const deepseek = orgModels["deepseek-v4.1-flash"];
+  assert.equal(deepseek.responses, true);
+  assert.equal(deepseek.api, undefined);
+
+  const airModels = await p.provider.models({}, {
+    auth: { key: "sk-synthetic-model-key", metadata: { site: "air", apiBase: "https://ps.air-outer.com/v1" } },
+  });
+  assert.equal(seen[1].url, "https://ps.air-outer.com/v1/models");
+  assert.equal(airModels["gemini-4-neon"].api.url, "https://ps.air-outer.com/v1beta");
+
+  const customModels = await p.provider.models({}, {
+    auth: { key: "sk-synthetic-model-key", metadata: { endpoint: "https://relay.example/sub/" } },
+  });
+  assert.equal(seen[2].url, "https://relay.example/sub/v1/models");
+  assert.equal(customModels["gemini-4-carbon"].api.url, "https://relay.example/sub/v1beta");
+});
+
+test("modelsOf honors upstream explicit Gemini token limits and fallback detection rules", async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async () => Response.json({
+    data: [
+      { id: "gemini-4-neon", context_length: 2000000, max_output_tokens: 16384, supported_endpoint_types: ["GEMINI"] },
+      { id: "gemini-future-ultra" },
+      { id: "gemini-openai-only", supported_endpoint_types: ["openai"] },
+      { id: "gpt-6.2-sol" },
+    ],
+  });
+
+  const p = await plugin();
+  const listed = await p.provider.models({}, { auth: { key: "sk-synthetic-model-key" } });
+
+  assert.deepEqual(listed["gemini-4-neon"].limit, { context: 2000000, output: 16384 });
+  assert.equal(listed["gemini-4-neon"].api.npm, "@ai-sdk/google");
+
+  assert.equal(listed["gemini-future-ultra"].api.npm, "@ai-sdk/google");
+  assert.deepEqual(listed["gemini-future-ultra"].limit, { context: 1048576, output: 65536 });
+  assert.deepEqual(Object.keys(listed["gemini-future-ultra"].variants), ["low", "medium", "high"]);
+
+  assert.equal(listed["gemini-openai-only"].responses, true);
+  assert.equal(listed["gemini-openai-only"].api, undefined);
+
+  assert.equal(listed["gpt-6.2-sol"].responses, true);
+  assert.equal(listed["gpt-6.2-sol"].api, undefined);
+
+  assert.equal(_internal.isGeminiModel({ id: "gemini-4-neon" }), true);
+  assert.equal(_internal.isGeminiModel({ id: "gpt-6.2-sol" }), false);
+  assert.equal(_internal.isGeminiModel({ id: "gemini-4-neon", supported_endpoint_types: ["openai"] }), false);
+  assert.equal(_internal.toGeminiBase("https://example.test/v1"), "https://example.test/v1beta");
+  assert.equal(_internal.toGeminiBase("https://example.test/v1beta/"), "https://example.test/v1beta");
+  assert.equal(_internal.toGeminiBase("https://example.test/custom"), "https://example.test/custom/v1beta");
+});
+
+test("loader.fetch rewrites /v1 Gemini paths to /v1beta across input forms and preserves non-Gemini routes", async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const calls = [];
+  globalThis.fetch = async (input, init) => {
+    const reqUrl = input instanceof Request ? input.url : String(input);
+    const reqHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    const reqBody = init?.body !== undefined
+      ? init.body
+      : (input instanceof Request && input.body ? await input.text() : undefined);
+    calls.push({ url: reqUrl, headers: reqHeaders, body: reqBody });
+    return Response.json({ candidates: [{ content: { parts: [{ text: "ok" }] } }] });
+  };
+
+  const auth = {
+    type: "api",
+    key: "sk-synthetic-model-key",
+    metadata: {
+      site: "air",
+      apiBase: "https://ps.air-outer.com/v1",
+      accessToken: "synthetic-access-token",
+      cookie: "session=synthetic-site-cookie",
+      githubCookieMode: "configure",
+      githubCookie: "user_session=synthetic-github-cookie; logged_in=yes",
+    },
+  };
+
+  const p = await plugin({ magpie: { option: () => true } });
+  const loader = await p.auth.loader(async () => auth, {});
+
+  const geminiPayload = JSON.stringify({
+    contents: [{ role: "user", parts: [{ text: "hi" }, { thoughtSignature: "opaque-sig" }] }],
+    generationConfig: { thinkingConfig: { thinkingLevel: "xhigh" } },
+  });
+
+  // 1. string URL with /v1 -> /v1beta + ?alt=sse
+  await loader.fetch("https://ps.air-outer.com/v1/models/gemini-4-neon:streamGenerateContent?alt=sse", {
+    method: "POST",
+    body: geminiPayload,
+  });
+  // 2. string URL with /v1/models/...:generateContent
+  await loader.fetch("https://agentrouter.org/v1/models/gemini-4-neon:generateContent", {
+    method: "POST",
+    body: geminiPayload,
+  });
+  // 3. string URL with /v1/v1beta/models/...
+  await loader.fetch("https://ps.air-outer.com/v1/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse", {
+    method: "POST",
+    body: geminiPayload,
+  });
+  // 4. subpath /proxy/v1/models/...
+  await loader.fetch("https://relay.example/proxy/v1/models/gemini-4-neon:generateContent", {
+    method: "POST",
+    body: geminiPayload,
+  });
+  // 5. URL object already on /v1beta
+  await loader.fetch(new URL("https://ps.air-outer.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse"), {
+    method: "POST",
+    body: geminiPayload,
+  });
+  // 6. Request object with Request.body and no init.body
+  await loader.fetch(new Request("https://ps.air-outer.com/v1/models/gemini-4-neon:generateContent", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: geminiPayload,
+  }));
+  // 7. Request object with init.body override
+  await loader.fetch(new Request("https://ps.air-outer.com/v1/models/gemini-4-carbon:streamGenerateContent?alt=sse", {
+    method: "POST",
+  }), { body: geminiPayload });
+  // 8. Non-Gemini routes stay untouched and do not receive x-goog-api-key
+  await loader.fetch("https://agentrouter.org/v1/models", { method: "GET" });
+  await loader.fetch("https://agentrouter.org/v1/responses", {
+    method: "POST",
+    body: JSON.stringify({ input: "hello" }),
+  });
+  await loader.fetch("https://agentrouter.org/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ messages: [{ role: "user", content: "hello" }] }),
+  });
+
+  const expectedGeminiUrls = [
+    "https://ps.air-outer.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
+    "https://agentrouter.org/v1beta/models/gemini-4-neon:generateContent",
+    "https://ps.air-outer.com/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse",
+    "https://relay.example/proxy/v1beta/models/gemini-4-neon:generateContent",
+    "https://ps.air-outer.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
+    "https://ps.air-outer.com/v1beta/models/gemini-4-neon:generateContent",
+    "https://ps.air-outer.com/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse",
+  ];
+
+  for (let i = 0; i < expectedGeminiUrls.length; i++) {
+    const c = calls[i];
+    assert.equal(c.url, expectedGeminiUrls[i], `case ${i}`);
+    assert.equal(c.headers.get("x-goog-api-key"), "sk-synthetic-model-key");
+    assert.equal(c.headers.get("authorization"), "Bearer sk-synthetic-model-key");
+    assert.equal(c.headers.get("user-agent"), "codex_cli_rs/0.101.0");
+    assert.equal(c.headers.has("cookie"), false);
+    assert.equal(c.body, geminiPayload);
+    const wire = JSON.stringify({ url: c.url, headers: [...c.headers], body: c.body });
+    for (const secret of ["synthetic-access-token", "synthetic-site-cookie", "synthetic-github-cookie"]) {
+      assert.equal(wire.includes(secret), false);
+    }
+  }
+
+  assert.equal(calls[7].url, "https://agentrouter.org/v1/models");
+  assert.equal(calls[7].headers.has("x-goog-api-key"), false);
+  assert.equal(calls[8].url, "https://agentrouter.org/v1/responses");
+  assert.equal(calls[8].headers.has("x-goog-api-key"), false);
+  assert.equal(calls[9].url, "https://agentrouter.org/v1/chat/completions");
+  assert.equal(calls[9].headers.has("x-goog-api-key"), false);
+});
+
+test("send-codex-headers toggle, active textFilter isolation, and missing key guard on Gemini paths", async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let calls = 0;
+  let lastHeaders;
+  globalThis.fetch = async (_input, init) => {
+    calls++;
+    lastHeaders = new Headers(init?.headers);
+    return Response.json({ candidates: [] });
+  };
+
+  // Off send-codex-headers removes Codex User-Agent while keeping x-goog-api-key and Bearer
+  const pNoCodex = await plugin({ magpie: { option: (_pid, key) => key !== "send-codex-headers" } });
+  const loaderNoCodex = await pNoCodex.auth.loader(async () => ({ key: "sk-synthetic-model-key" }), {});
+  await loaderNoCodex.fetch("https://agentrouter.org/v1/models/gemini-4-neon:generateContent", {
+    method: "POST",
+    body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hello" }] }] }),
+  });
+  assert.equal(calls, 1);
+  assert.equal(lastHeaders.has("user-agent"), false);
+  assert.equal(lastHeaders.get("x-goog-api-key"), "sk-synthetic-model-key");
+  assert.equal(lastHeaders.get("authorization"), "Bearer sk-synthetic-model-key");
+
+  // prepareRequest leaves Gemini generateContent body untouched even with active textFilter + sessionRepair + portableResponses
+  const geminiBody = JSON.stringify({
+    contents: [{ role: "user", parts: [{ text: "synthetic-banned-term" }] }],
+  });
+  const reqInit = { method: "POST", headers: { "content-type": "application/json" }, body: geminiBody };
+  const prepared = await prepareRequest(
+    "https://agentrouter.org/v1beta/models/gemini-4-neon:generateContent",
+    reqInit,
+    { portableResponses: true, sessionRepair: true, textFilter: { terms: ["synthetic-banned-term"], caseSensitive: true } },
+  );
+  assert.equal(prepared, reqInit);
+
+  // Missing/placeholder key rejects locally without hitting upstream
+  const missingLoader = await pNoCodex.auth.loader(async () => ({ key: "agentrouter" }), {});
+  const missingRes = await missingLoader.fetch("https://agentrouter.org/v1beta/models/gemini-4-neon:generateContent", {
+    method: "POST",
+    body: geminiBody,
+  });
+  assert.equal(calls, 1);
+  assert.equal(missingRes.status, 400);
+  assert.equal((await missingRes.json()).error.code, "agentrouter_missing_api_key");
+});
+
+test("response.mjs passes through valid Gemini JSON/SSE and normalizes Gemini 429 error envelopes conservatively", async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  // Normal Gemini JSON & SSE pass through byte-identically
+  const okJson = JSON.stringify({ candidates: [{ content: { parts: [{ text: "Hi!" }] } }] });
+  const okJsonRes = await explainResponse(new Response(okJson, { headers: { "content-type": "application/json" } }));
+  assert.equal(okJsonRes.status, 200);
+  assert.equal(await okJsonRes.text(), okJson);
+
+  const okSse = 'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"thinking"}]}}]}\r\n\r\n' +
+    'data: {"candidates":[{"content":{"parts":[{"text":"Hello"}]}}]}\r\n\r\n';
+  const okSseRes = await explainResponse(new Response(okSse, { headers: { "content-type": "text/event-stream" } }));
+  assert.equal(okSseRes.status, 200);
+  assert.equal(await okSseRes.text(), okSse);
+
+  // Object and single-element array Gemini 429 envelopes become 429 with configured Retry-After
+  const rateErrObj = { error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Resource has been exhausted" } };
+  for (const [payload, status, ct] of [
+    [JSON.stringify(rateErrObj), 429, "application/json"],
+    [JSON.stringify([rateErrObj]), 429, "application/json"],
+    [JSON.stringify([rateErrObj]), 200, "application/json"],
+    [`data: ${JSON.stringify([rateErrObj])}\n\n`, 200, "text/event-stream"],
+  ]) {
+    const res = await explainResponse(
+      new Response(payload, { status, headers: { "content-type": ct } }),
+      { retryAfterSeconds: 15 },
+    );
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get("retry-after"), "15");
+    const body = await res.json();
+    assert.equal(body.error.type, "agent_router_upstream_rate_limit");
+    assert.equal(body.error.upstream, "Resource has been exhausted");
+  }
+
+  // Upstream Retry-After header takes precedence
+  const explicitWait = await explainResponse(
+    new Response(JSON.stringify([rateErrObj]), {
+      status: 429,
+      headers: { "content-type": "application/json", "retry-after": "42" },
+    }),
+    { retryAfterSeconds: 15 },
+  );
+  assert.equal(explicitWait.status, 429);
+  assert.equal(explicitWait.headers.get("retry-after"), "42");
+
+  // Business-vetoed Gemini errors are NOT rewritten into transient failures
+  for (const [status, biz] of [
+    [429, [{ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "You exceeded your current quota" } }]],
+    [400, [{ error: { code: 400, status: "INVALID_ARGUMENT", message: "invalid api key" } }]],
+  ]) {
+    const raw = JSON.stringify(biz);
+    const res = await explainResponse(new Response(raw, { status, headers: { "content-type": "application/json" } }));
+    assert.equal(res.status, status);
+    assert.equal(await res.text(), raw);
+  }
+
+  // Empty, multi-element, or non-error arrays stay untouched
+  for (const arr of [[], [rateErrObj, rateErrObj], [{ candidates: [] }]]) {
+    const raw = JSON.stringify(arr);
+    const res = await explainResponse(new Response(raw, { status: 200, headers: { "content-type": "application/json" } }));
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), raw);
+  }
+
+  // End-to-end single-fetch invariant through loader.fetch
+  let upstreamCalls = 0;
+  globalThis.fetch = async () => {
+    upstreamCalls++;
+    return new Response(JSON.stringify([rateErrObj]), { status: 429, headers: { "content-type": "application/json" } });
+  };
+  const p = await plugin(undefined, { retryAfterSeconds: 12 });
+  const loader = await p.auth.loader(async () => ({ key: "sk-synthetic-model-key" }), {});
+  const endRes = await loader.fetch("https://agentrouter.org/v1/models/gemini-4-neon:generateContent", {
+    method: "POST",
+    body: "{}",
+  });
+  assert.equal(upstreamCalls, 1);
+  assert.equal(endRes.status, 429);
+  assert.equal(endRes.headers.get("retry-after"), "12");
+});

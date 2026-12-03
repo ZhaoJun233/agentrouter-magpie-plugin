@@ -289,6 +289,7 @@ PR 作者报告的真实账号复测为 2 次 `/api/token` 请求、0 次 `/api/
 - [流式回归](<../loader-stream.test.mjs>) 与 [响应边界回归](<../response-bounds.test.mjs>)：成功原始字节、早期/后期失败、超限、超时、在途读取、取消与背压。
 - [文本过滤回归](<../content-filter.test.mjs>) 与 [请求内联回归](<../request-replay.test.mjs>)：四种开关组合、空/非空概率数据、无变化字节、幂等性、工具及不透明状态保留。
 - [会话清理回归](<../session-repair.test.mjs>)：默认关闭、仅布尔 `true` 开启、请求间即时切换、客户端输入保留、工具关联、空输入/不透明工具零请求、独立开关组合及既有读取边界。
+- [Gemini 兼容回归](<../gemini-compat.test.mjs>)：按 `supported_endpoint_types`（及 `gemini-*` 兜底）分流至 `@ai-sdk/google` `/v1beta`、1M 上下文与 `variants` 声明、`/v1/models/...` → `/v1beta/models/...` 路径归一化、`x-goog-api-key` 与 Codex UA 协同、Gemini 正文免于 `/responses` 改写及单元素数组错误封套处理。
 
 ## 13. 已知非保证
 

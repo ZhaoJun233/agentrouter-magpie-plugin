@@ -13,6 +13,13 @@
 
 > 仓库源码更新不等于 npm 发布或你的网关已升级。请按升级指南自行验证；不要把真实 Cookie、访问令牌、私有词表或抓包提交到仓库。
 
+### 未发布（0.1.10 之后）：上游 Gemini Native 自动适配
+
+- **自动协议分流**：`modelsOf` 根据上游 `/v1/models` 返回的 `supported_endpoint_types`（含 `"gemini"` 时启用；缺省时按 `gemini-*` 模型 ID 兜底）将 Gemini 模型声明为 `@ai-sdk/google` 并指向对应的 `/v1beta` 基地址，不再对 Gemini 发送 `/v1/responses`；非 Gemini 模型继续使用 `@ai-sdk/openai` 与 Responses API，原有 GPT 路由不受影响。
+- **能力与思考强度声明**：为 Gemini 模型声明 1M 上下文（`1048576`，上游明确返回正数 `context_length` / `max_output_tokens` 时优先采用）、多模态输入（文本/图像/音频/视频/PDF）与思考强度 `variants`（如 `gemini-4-neon` 含 `low`/`medium`/`high`/`xhigh`，`gemini-4-carbon` 含 `low`/`medium`/`high`），同时为非 Gemini 模型补齐 `capabilities.reasoning` 与 `capabilities.toolcall`。
+- **路径归一化与认证请求头**：`loader.fetch` 自动将宿主可能发往 `/v1/models/{id}:generateContent` 或 `:streamGenerateContent`（含 `?alt=sse` 与自定义子路径）的请求归一化为 `/v1beta/models/...`，按 `send-codex-headers` 开关保留受认可的客户端 `User-Agent`，并同时附带 `x-goog-api-key` 与 `Authorization: Bearer`。
+- **边界与兼容性**：三个 `/responses` 正文开关（`codex-session-repair`、`portable-responses`、`text-filter`）只作用于 `POST .../responses`，不会改动 Gemini `generateContent` 请求体；`send-codex-headers` 与可配置 `retryAfterSeconds`（含 Gemini 单元素数组错误封套 `[{"error": ...}]` 的 429/5xx 保守识别与业务错误否决）同样生效。专项验证运行 `npm run test:gemini`。
+
 ### 0.1.10：会话资源清理与中文功能选项
 
 在 **AgentRouter 提供商编辑页** 的功能开关中配置以下选项，保存后下一次请求读取新值，无需重新登录。它们属于提供商的 `auth.options`，不是「插件 → 选项」里的 `retryAfterSeconds` JSON 配置。

@@ -71,12 +71,28 @@ const MODEL_KEY_PAGE_SIZE = 50;
 
 // Models are listed by the vendor, so this is only what to show before a
 // sign-in and the shape (limits, tool calls) each listed model takes.
+const OPENAI_NPM = "@ai-sdk/openai";
+const GEMINI_NPM = "@ai-sdk/google";
+
 const MODEL_SHAPE = {
   name: undefined,
   limit: { context: 300000, output: 128000 },
   tool_call: true,
   reasoning: true,
 };
+
+const GEMINI_INPUT_MODALITIES = { text: true, image: true, audio: true, video: true, pdf: true };
+const TEXT_OUTPUT_MODALITIES = { text: true, image: false, audio: false, video: false, pdf: false };
+
+const GEMINI_MODEL_DEFAULTS = {
+  "gemini-4-neon": { name: "Gemini 4 Neon", context: 1048576, output: 65536, variants: ["low", "medium", "high", "xhigh"] },
+  "gemini-4-carbon": { name: "Gemini 4 Carbon", context: 1048576, output: 32768, variants: ["low", "medium", "high"] },
+  "gemini-4-hydrogen": { name: "Gemini 4 Hydrogen", context: 1048576, output: 65536, variants: ["low", "medium", "high", "xhigh"] },
+  "gemini-4-argon": { name: "Gemini 4 Argon", context: 1048576, output: 32768, variants: ["low", "medium", "high"] },
+};
+const GEMINI_FALLBACK_DEFAULTS = { context: 1048576, output: 65536, variants: ["low", "medium", "high"] };
+const GEMINI_GENERATE_PATH = /\/models\/[^/:]+:(?:generateContent|streamGenerateContent)$/;
+const GEMINI_V1_PATH = /^(.*)\/v1(?:\/v1beta)?(\/models\/[^/:]+:(?:generateContent|streamGenerateContent))$/;
 
 // The models this plugin itself ships, by the name to show them under. They
 // are what the row lists before the vendor's own list arrives — and what it
@@ -213,6 +229,74 @@ function apiBase(provider, auth) {
   const base = String(meta(auth, "apiBase") ?? "").trim();
   if (base) return base.replace(/\/+$/, "");
   return `${ENDPOINT}/v1`;
+}
+
+function positiveNumber(value) {
+  if (value === null || value === undefined || value === "") return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function isGeminiModel(model) {
+  const types = model?.supported_endpoint_types;
+  if (Array.isArray(types) && types.length > 0) {
+    return types.some(type => String(type ?? "").trim().toLowerCase() === "gemini");
+  }
+  return /^gemini(?:[-._/]|$)/i.test(String(model?.id ?? "").trim());
+}
+
+function toGeminiBase(v1Base) {
+  const clean = String(v1Base ?? "").trim().replace(/\/+$/, "");
+  if (!clean) return `${ENDPOINT}/v1beta`;
+  if (clean.endsWith("/v1beta")) return clean;
+  if (clean.endsWith("/v1")) return `${clean.slice(0, -3)}/v1beta`;
+  return `${clean}/v1beta`;
+}
+
+function geminiApiBase(provider, auth) {
+  return toGeminiBase(apiBase(provider, auth));
+}
+
+function isGeminiGenerateUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl ?? ""));
+    return GEMINI_GENERATE_PATH.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function rewriteGeminiUrl(rawUrl) {
+  const original = String(rawUrl ?? "");
+  try {
+    const u = new URL(original);
+    const match = GEMINI_V1_PATH.exec(u.pathname);
+    if (!match) return original;
+    u.pathname = `${match[1]}/v1beta${match[2]}`;
+    return u.href;
+  } catch {
+    return original;
+  }
+}
+
+function resolveGeminiTarget(input, init) {
+  const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input ?? "");
+  const rewritten = rewriteGeminiUrl(rawUrl);
+  const isGemini = isGeminiGenerateUrl(rewritten);
+  if (rewritten === rawUrl) return { target: input, isGemini };
+  if (!(input instanceof Request)) return { target: rewritten, isGemini };
+  const hasInitBody = init != null && init.body !== undefined;
+  const method = (init?.method ?? input.method ?? "GET").toUpperCase();
+  const useInputBody = !hasInitBody && input.body != null && method !== "GET" && method !== "HEAD";
+  return {
+    target: new Request(rewritten, {
+      method: input.method,
+      headers: input.headers,
+      ...(useInputBody ? { body: input.body, duplex: "half" } : {}),
+      signal: input.signal,
+    }),
+    isGemini,
+  };
 }
 
 // siteBase is where the site's own web routes are: the balance and the
@@ -964,7 +1048,9 @@ async function modelsOf(provider, { auth } = {}) {
   const key = apiKey(auth);
   if (!key) return fallback;
   try {
-    const res = await fetch(`${apiBase(provider, auth)}/models`, {
+    const v1Base = apiBase(provider, auth);
+    const v1betaBase = toGeminiBase(v1Base);
+    const res = await fetch(`${v1Base}/models`, {
       headers: applyHeaders(new Headers(), { ...headersOf(provider, auth), Authorization: `Bearer ${key}` }),
       signal: withTimeout(REQUEST_TIMEOUT),
     });
@@ -973,12 +1059,40 @@ async function modelsOf(provider, { auth } = {}) {
     const out = {};
     for (const m of json.data) {
       if (!m?.id) continue;
+      if (isGeminiModel(m)) {
+        const spec = GEMINI_MODEL_DEFAULTS[m.id] ?? GEMINI_FALLBACK_DEFAULTS;
+        const context = positiveNumber(m.context_length ?? m.context_window) ?? spec.context;
+        const output = positiveNumber(m.max_output_tokens ?? m.max_tokens) ?? spec.output;
+        out[m.id] = {
+          id: m.id,
+          name: m.name ?? m.display_name ?? spec.name ?? m.id,
+          api: { id: m.id, url: v1betaBase, npm: GEMINI_NPM },
+          limit: { context, output },
+          capabilities: {
+            temperature: true,
+            reasoning: true,
+            attachment: true,
+            toolcall: true,
+            input: { ...GEMINI_INPUT_MODALITIES },
+            output: { ...TEXT_OUTPUT_MODALITIES },
+          },
+          variants: Object.fromEntries(spec.variants.map(v => [v, {}])),
+          tool_call: true,
+          reasoning: true,
+          ...(m.supported_endpoint_types?.length ? { endpoints: m.supported_endpoint_types } : {}),
+        };
+        continue;
+      }
       out[m.id] = {
         ...MODEL_SHAPE,
         name: m.name ?? m.display_name ?? m.id,
         limit: {
           context: Number(m.context_length ?? m.context_window ?? MODEL_SHAPE.limit.context) || MODEL_SHAPE.limit.context,
           output: Number(m.max_output_tokens ?? m.max_tokens ?? MODEL_SHAPE.limit.output) || MODEL_SHAPE.limit.output,
+        },
+        capabilities: {
+          reasoning: true,
+          toolcall: true,
         },
         ...(m.supported_endpoint_types?.length ? { endpoints: m.supported_endpoint_types } : {}),
         // The vendor says "openai" for what is its Responses API; the gateway
@@ -1169,14 +1283,18 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
                 message: "尚未配置模型 API Key，请使用 API Key 入口补充。系统访问令牌和 GitHub Cookie 不能用于模型调用。",
               } }, { status: 400 });
             }
+            const { target, isGemini } = resolveGeminiTarget(input, init);
             const h = new Headers(input instanceof Request ? input.headers : undefined);
             new Headers(init.headers ?? {}).forEach((v, k) => h.set(k, v));
             applyHeaders(h, headersOf(provider, auth));
-            if (key) h.set("Authorization", `Bearer ${key}`);
+            if (key) {
+              h.set("Authorization", `Bearer ${key}`);
+              if (isGemini) h.set("x-goog-api-key", key);
+            }
             const requestInit = { ...init, headers: h };
             let prepared;
             try {
-              prepared = await prepareRequest(input, requestInit, {
+              prepared = await prepareRequest(target, requestInit, {
                 portableResponses: portableResponses(),
                 textFilter: textFilterEnabled() ? textFilter : null,
                 sessionRepair: sessionRepairEnabled(),
@@ -1187,7 +1305,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
                 type: "invalid_request_error", code: error.code, message: error.message,
               } }, { status: 400 });
             }
-            return explainResponse(await fetch(input, prepared), {
+            return explainResponse(await fetch(target, prepared), {
               retryAfterSeconds: meta(auth, "retryAfterSeconds") ?? options?.retryAfterSeconds,
             });
           },
@@ -1248,11 +1366,19 @@ export const _internal = {
   SITES,
   DEFAULT_HEADERS,
   DECLARED_MODELS,
+  OPENAI_NPM,
+  GEMINI_NPM,
+  GEMINI_MODEL_DEFAULTS,
   parseHeaders,
   parseCookies,
   headersOf,
   applyHeaders,
   apiBase,
+  geminiApiBase,
+  toGeminiBase,
+  isGeminiModel,
+  isGeminiGenerateUrl,
+  rewriteGeminiUrl,
   siteBase,
   userHeaders,
   masked,

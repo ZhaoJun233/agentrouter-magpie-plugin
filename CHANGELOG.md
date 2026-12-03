@@ -4,6 +4,12 @@
 
 本页记录源码行为，当前版本为 **0.1.10**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
 
+## 未发布（0.1.10 之后）
+
+- 新增上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配：`modelsOf` 根据 `/v1/models` 的 `supported_endpoint_types`（缺失时按 `gemini-*` 兜底）识别 Gemini 模型并绑定对应国际站/国内站/自定义端点的 `/v1beta` 基地址，不再发送 `/v1/responses`，同时补全 1M 上下文、视觉/多模态输入与思考强度 `variants`（并修复非 Gemini 模型的 `capabilities.reasoning`/`toolcall` 声明）。
+- `loader.fetch` 在保持原有缺失 key 拦截、单次请求与零凭据泄露边界的同时，将 `/v1(?:/v1beta)?/models/{id}:(generateContent|streamGenerateContent)` 路径自动归一化为 `/v1beta/models/...`（保留 `?alt=sse` 与子路径），同时注入 `x-goog-api-key` 与受 `send-codex-headers` 控制的客户端标识。
+- Gemini `generateContent` 正文不受 `/responses` 专属开关（`codex-session-repair`、`portable-responses`、`text-filter`）改写；`response.mjs` 保守兼容单元素数组错误封套 `[{"error": ...}]`，保留正常 Gemini JSON/SSE 逐字节透传与业务错误否决。新增回归测试 [gemini-compat.test.mjs](<gemini-compat.test.mjs>)。
+
 ## 0.1.10 — 2026-11-17
 
 - 新增提供商开关 `codex-session-repair`「清理 Codex 会话的旧资源绑定（有损）」，默认关闭并提供启用确认提示。将用户提供的离线工具清理规则适配到有界的 `/responses` 发送副本，不修改客户端日志、SQLite 或缓存。

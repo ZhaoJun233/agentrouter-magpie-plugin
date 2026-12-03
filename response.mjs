@@ -194,6 +194,14 @@ function hasChatOutput(choice) {
     (choice.logprobs !== undefined && choice.logprobs !== null);
 }
 
+function unwrapErrorEnvelope(value) {
+  if (Array.isArray(value) && value.length === 1 && value[0] != null &&
+      typeof value[0] === "object" && !Array.isArray(value[0]) && "error" in value[0]) {
+    return value[0];
+  }
+  return value;
+}
+
 // null means harmless prelude; true means release unchanged; Response is an
 // explicit early failure. Looking only in error envelopes avoids matching text
 // in a perfectly good answer that quotes an error message.
@@ -213,7 +221,8 @@ function inspectEvent(frame, headers, retryAfterSeconds) {
   if (data === "[DONE]") return true;
   let j;
   try { j = JSON.parse(data); } catch { return true; }
-  if (!j || typeof j !== "object") return true;
+  j = unwrapErrorEnvelope(j);
+  if (!j || typeof j !== "object" || Array.isArray(j)) return true;
   const type = j.type ?? name;
   const knownTypes = ["message", "error", "response.failed", "response.completed", "response.created", "response.in_progress", "response.output_item.added", "response.output_item.done", "response.content_part.added"];
   const namedFailure = name === "error" || name === "response.failed";
@@ -319,6 +328,8 @@ export async function explainResponse(res, { retryAfterSeconds } = {}) {
   if (text === null) return res;
   let j;
   try { j = JSON.parse(text); } catch { return res; }
+  j = unwrapErrorEnvelope(j);
+  if (!j || typeof j !== "object" || Array.isArray(j)) return res;
   const error = j?.error ?? j?.response?.error ??
     ((res.status >= 400 || j?.type === "error" || j?.type === "response.failed") ? j : null);
   return error ? failureResponse(j, res.headers, waitSeconds) ?? res : res;
