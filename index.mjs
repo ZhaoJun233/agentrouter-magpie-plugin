@@ -87,12 +87,9 @@ const TEXT_OUTPUT_MODALITIES = { text: true, image: false, audio: false, video: 
 const GEMINI_MODEL_DEFAULTS = {
   "gemini-4-neon": { name: "Gemini 4 Neon", context: 1048576, output: 65536, variants: ["low", "medium", "high", "xhigh"] },
   "gemini-4-carbon": { name: "Gemini 4 Carbon", context: 1048576, output: 32768, variants: ["low", "medium", "high"] },
-  "gemini-4-hydrogen": { name: "Gemini 4 Hydrogen", context: 1048576, output: 65536, variants: ["low", "medium", "high", "xhigh"] },
-  "gemini-4-argon": { name: "Gemini 4 Argon", context: 1048576, output: 32768, variants: ["low", "medium", "high"] },
 };
 const GEMINI_FALLBACK_DEFAULTS = { context: 1048576, output: 65536, variants: ["low", "medium", "high"] };
-const GEMINI_GENERATE_PATH = /\/models\/[^/:]+:(?:generateContent|streamGenerateContent)$/;
-const GEMINI_V1_PATH = /^(.*)\/v1(?:\/v1beta)?(\/models\/[^/:]+:(?:generateContent|streamGenerateContent))$/;
+const GEMINI_MODEL_ACTION = /^\/models\/[^/:]+(?:\/[^/:]+)*:(?:generateContent|streamGenerateContent)$/;
 
 // The models this plugin itself ships, by the name to show them under. They
 // are what the row lists before the vendor's own list arrives — and what it
@@ -232,9 +229,12 @@ function apiBase(provider, auth) {
 }
 
 function positiveNumber(value) {
-  if (value === null || value === undefined || value === "") return undefined;
-  const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? n : undefined;
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : undefined;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  }
+  return undefined;
 }
 
 function isGeminiModel(model) {
@@ -248,41 +248,34 @@ function isGeminiModel(model) {
 function toGeminiBase(v1Base) {
   const clean = String(v1Base ?? "").trim().replace(/\/+$/, "");
   if (!clean) return `${ENDPOINT}/v1beta`;
-  if (clean.endsWith("/v1beta")) return clean;
-  if (clean.endsWith("/v1")) return `${clean.slice(0, -3)}/v1beta`;
-  return `${clean}/v1beta`;
+  const stripped = clean.endsWith("/v1") ? clean.slice(0, -3) : clean;
+  if (stripped.endsWith("/v1beta")) return stripped;
+  return `${stripped}/v1beta`;
 }
 
-function geminiApiBase(provider, auth) {
-  return toGeminiBase(apiBase(provider, auth));
-}
-
-function isGeminiGenerateUrl(rawUrl) {
-  try {
-    const u = new URL(String(rawUrl ?? ""));
-    return GEMINI_GENERATE_PATH.test(u.pathname);
-  } catch {
-    return false;
-  }
-}
-
-function rewriteGeminiUrl(rawUrl) {
+function inspectGeminiUrl(rawUrl) {
   const original = String(rawUrl ?? "");
-  try {
-    const u = new URL(original);
-    const match = GEMINI_V1_PATH.exec(u.pathname);
-    if (!match) return original;
-    u.pathname = `${match[1]}/v1beta${match[2]}`;
-    return u.href;
-  } catch {
-    return original;
+  let u;
+  try { u = new URL(original); } catch { return { url: original, isGemini: false }; }
+  const idx = u.pathname.lastIndexOf("/models/");
+  if (idx < 0) return { url: original, isGemini: false };
+  const prefix = u.pathname.slice(0, idx);
+  const suffix = u.pathname.slice(idx);
+  if (!GEMINI_MODEL_ACTION.test(suffix)) return { url: original, isGemini: false };
+  if (prefix.endsWith("/v1/v1beta")) {
+    u.pathname = `${prefix.slice(0, -10)}/v1beta${suffix}`;
+    return { url: u.href, isGemini: true };
   }
+  if (prefix.endsWith("/v1")) {
+    u.pathname = `${prefix.slice(0, -3)}/v1beta${suffix}`;
+    return { url: u.href, isGemini: true };
+  }
+  return { url: original, isGemini: true };
 }
 
 function resolveGeminiTarget(input, init) {
   const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input ?? "");
-  const rewritten = rewriteGeminiUrl(rawUrl);
-  const isGemini = isGeminiGenerateUrl(rewritten);
+  const { url: rewritten, isGemini } = inspectGeminiUrl(rawUrl);
   if (rewritten === rawUrl) return { target: input, isGemini };
   if (!(input instanceof Request)) return { target: rewritten, isGemini };
   const hasInitBody = init != null && init.body !== undefined;
@@ -1033,7 +1026,13 @@ async function checkinOf(getAuth, provider) {
 // wants: a fresh object each time, because magpie edits what it is given.
 function declaredModels() {
   const out = {};
-  for (const [id, name] of Object.entries(DECLARED_MODELS)) out[id] = { ...MODEL_SHAPE, name };
+  for (const [id, name] of Object.entries(DECLARED_MODELS)) {
+    out[id] = {
+      ...MODEL_SHAPE,
+      name,
+      capabilities: { reasoning: true, toolcall: true },
+    };
+  }
   return out;
 }
 
@@ -1059,15 +1058,19 @@ async function modelsOf(provider, { auth } = {}) {
     const out = {};
     for (const m of json.data) {
       if (!m?.id) continue;
+      const name = m.name ?? m.display_name;
+      const endpoints = m.supported_endpoint_types?.length ? { endpoints: m.supported_endpoint_types } : {};
+      const limitOf = (defaults) => ({
+        context: positiveNumber(m.context_length) ?? positiveNumber(m.context_window) ?? defaults.context,
+        output: positiveNumber(m.max_output_tokens) ?? positiveNumber(m.max_tokens) ?? defaults.output,
+      });
       if (isGeminiModel(m)) {
-        const spec = GEMINI_MODEL_DEFAULTS[m.id] ?? GEMINI_FALLBACK_DEFAULTS;
-        const context = positiveNumber(m.context_length ?? m.context_window) ?? spec.context;
-        const output = positiveNumber(m.max_output_tokens ?? m.max_tokens) ?? spec.output;
+        const spec = Object.hasOwn(GEMINI_MODEL_DEFAULTS, m.id) ? GEMINI_MODEL_DEFAULTS[m.id] : GEMINI_FALLBACK_DEFAULTS;
         out[m.id] = {
           id: m.id,
-          name: m.name ?? m.display_name ?? spec.name ?? m.id,
+          name: name ?? spec.name ?? m.id,
           api: { id: m.id, url: v1betaBase, npm: GEMINI_NPM },
-          limit: { context, output },
+          limit: limitOf(spec),
           capabilities: {
             temperature: true,
             reasoning: true,
@@ -1079,22 +1082,19 @@ async function modelsOf(provider, { auth } = {}) {
           variants: Object.fromEntries(spec.variants.map(v => [v, {}])),
           tool_call: true,
           reasoning: true,
-          ...(m.supported_endpoint_types?.length ? { endpoints: m.supported_endpoint_types } : {}),
+          ...endpoints,
         };
         continue;
       }
       out[m.id] = {
         ...MODEL_SHAPE,
-        name: m.name ?? m.display_name ?? m.id,
-        limit: {
-          context: Number(m.context_length ?? m.context_window ?? MODEL_SHAPE.limit.context) || MODEL_SHAPE.limit.context,
-          output: Number(m.max_output_tokens ?? m.max_tokens ?? MODEL_SHAPE.limit.output) || MODEL_SHAPE.limit.output,
-        },
+        name: name ?? m.id,
+        limit: limitOf(MODEL_SHAPE.limit),
         capabilities: {
           reasoning: true,
           toolcall: true,
         },
-        ...(m.supported_endpoint_types?.length ? { endpoints: m.supported_endpoint_types } : {}),
+        ...endpoints,
         // The vendor says "openai" for what is its Responses API; the gateway
         // reads that as the protocol the model speaks.
         responses: true,
@@ -1127,7 +1127,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
       cfg.provider ??= {};
       cfg.provider[PROVIDER] ??= {
         name: "AgentRouter",
-        npm: "@ai-sdk/openai",
+        npm: OPENAI_NPM,
         api: `${ENDPOINT}/v1`,
         models: declaredModels(),
       };
@@ -1366,19 +1366,14 @@ export const _internal = {
   SITES,
   DEFAULT_HEADERS,
   DECLARED_MODELS,
-  OPENAI_NPM,
-  GEMINI_NPM,
-  GEMINI_MODEL_DEFAULTS,
   parseHeaders,
   parseCookies,
   headersOf,
   applyHeaders,
   apiBase,
-  geminiApiBase,
   toGeminiBase,
   isGeminiModel,
-  isGeminiGenerateUrl,
-  rewriteGeminiUrl,
+  inspectGeminiUrl,
   siteBase,
   userHeaders,
   masked,

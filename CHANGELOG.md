@@ -6,9 +6,9 @@
 
 ## 未发布（0.1.10 之后）
 
-- 新增上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配：`modelsOf` 根据 `/v1/models` 的 `supported_endpoint_types`（缺失时按 `gemini-*` 兜底）识别 Gemini 模型并绑定对应国际站/国内站/自定义端点的 `/v1beta` 基地址，不再发送 `/v1/responses`，同时补全 1M 上下文、视觉/多模态输入与思考强度 `variants`（并修复非 Gemini 模型的 `capabilities.reasoning`/`toolcall` 声明）。
-- `loader.fetch` 在保持原有缺失 key 拦截、单次请求与零凭据泄露边界的同时，将 `/v1(?:/v1beta)?/models/{id}:(generateContent|streamGenerateContent)` 路径自动归一化为 `/v1beta/models/...`（保留 `?alt=sse` 与子路径），同时注入 `x-goog-api-key` 与受 `send-codex-headers` 控制的客户端标识。
-- Gemini `generateContent` 正文不受 `/responses` 专属开关（`codex-session-repair`、`portable-responses`、`text-filter`）改写；`response.mjs` 保守兼容单元素数组错误封套 `[{"error": ...}]`，保留正常 Gemini JSON/SSE 逐字节透传与业务错误否决。新增回归测试 [gemini-compat.test.mjs](<gemini-compat.test.mjs>)。
+- 新增上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配：`modelsOf` 根据 `/v1/models` 的 `supported_endpoint_types`（缺失时按 `gemini-*` 兜底）识别 Gemini 模型并绑定对应国际站/国内站/自定义端点的 `/v1beta` 基地址，不再发送 `/v1/responses`，同时补全 1M 上下文、视觉/多模态输入与思考强度 `variants`（并修复非 Gemini 模型及降级默认列表的 `capabilities.reasoning`/`toolcall` 声明）。使用 Gemini 系列模型时请先接入 Agent（比如 Pi）再进行使用。
+- `loader.fetch` 在保持原有缺失 key 拦截、单次请求与零凭据泄露边界的同时，将 `/v1(?:/v1beta)?/models/{id}:(generateContent|streamGenerateContent)` 路径自动归一化为 `/v1beta/models/...`（保留 `?alt=sse`、自定义子路径、含 `/` 模型 ID 与 `Request.signal`），同时注入 `x-goog-api-key` 与受 `send-codex-headers` 控制的客户端标识。
+- Gemini `generateContent` 正文不受 `/responses` 专属开关（`codex-session-repair`、`portable-responses`、`text-filter`）改写；`response.mjs` 对 HTTP `200`/`400`/`429` JSON 及 HTTP `200` SSE 中的单元素数组错误封套 `[{"error": ...}]`（含假 200 中的 5xx 错误体）保守兼容识别，保留正常 Gemini JSON/SSE 与原生 5xx 响应逐字节透传及业务错误否决。新增回归测试 [gemini-compat.test.mjs](<gemini-compat.test.mjs>)。
 
 ## 0.1.10 — 2026-11-17
 

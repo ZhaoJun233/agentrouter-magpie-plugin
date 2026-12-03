@@ -98,7 +98,48 @@ test("modelsOf honors upstream explicit Gemini token limits and fallback detecti
   assert.equal(_internal.isGeminiModel({ id: "gemini-4-neon", supported_endpoint_types: ["openai"] }), false);
   assert.equal(_internal.toGeminiBase("https://example.test/v1"), "https://example.test/v1beta");
   assert.equal(_internal.toGeminiBase("https://example.test/v1beta/"), "https://example.test/v1beta");
+  assert.equal(_internal.toGeminiBase("https://example.test/v1beta/v1"), "https://example.test/v1beta");
   assert.equal(_internal.toGeminiBase("https://example.test/custom"), "https://example.test/custom/v1beta");
+  assert.deepEqual(_internal.inspectGeminiUrl("https://example.test/v1/models/google/gemini-2.5-pro:generateContent"), {
+    url: "https://example.test/v1beta/models/google/gemini-2.5-pro:generateContent",
+    isGemini: true,
+  });
+});
+
+test("modelsOf handles zero/boolean limits, prototype-key IDs, slash model IDs, /v1beta endpoints, and declared fallback capabilities", async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async () => Response.json({
+    data: [
+      { id: "gemini-4-neon", context_length: 0, context_window: 2000000, max_output_tokens: 0, max_tokens: 16384, supported_endpoint_types: ["gemini"] },
+      { id: "gpt-6.2-sol", context_length: true, context_window: -10, max_output_tokens: "0", max_tokens: 32000, supported_endpoint_types: ["openai"] },
+      { id: "constructor", supported_endpoint_types: ["gemini"] },
+      { id: "google/gemini-2.5-pro", supported_endpoint_types: ["gemini"] },
+    ],
+  });
+
+  const p = await plugin();
+  const listed = await p.provider.models({}, {
+    auth: { key: "sk-synthetic-model-key", metadata: { endpoint: "https://ps.air-outer.com/v1beta" } },
+  });
+
+  assert.deepEqual(listed["gemini-4-neon"].limit, { context: 2000000, output: 16384 });
+  assert.equal(listed["gemini-4-neon"].api.url, "https://ps.air-outer.com/v1beta");
+  assert.deepEqual(listed["gpt-6.2-sol"].limit, { context: 300000, output: 32000 });
+  assert.deepEqual(listed["gpt-6.2-sol"].capabilities, { reasoning: true, toolcall: true });
+
+  // Prototype-key model ID does not crash modelsOf and uses safe fallback defaults
+  assert.equal(listed.constructor.api.npm, "@ai-sdk/google");
+  assert.deepEqual(listed.constructor.limit, { context: 1048576, output: 65536 });
+  assert.deepEqual(Object.keys(listed.constructor.variants), ["low", "medium", "high"]);
+
+  // Vendor-prefixed slash model ID stays on Gemini Native route
+  assert.equal(listed["google/gemini-2.5-pro"].api.npm, "@ai-sdk/google");
+  assert.equal(listed["google/gemini-2.5-pro"].api.url, "https://ps.air-outer.com/v1beta");
+
+  // Fallback declaredModels carry capabilities for plugin-host
+  const declared = _internal.declaredModels();
+  assert.deepEqual(declared["gpt-5.6-sol"].capabilities, { reasoning: true, toolcall: true });
 });
 
 test("loader.fetch rewrites /v1 Gemini paths to /v1beta across input forms and preserves non-Gemini routes", async t => {
@@ -108,10 +149,11 @@ test("loader.fetch rewrites /v1 Gemini paths to /v1beta across input forms and p
   globalThis.fetch = async (input, init) => {
     const reqUrl = input instanceof Request ? input.url : String(input);
     const reqHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    const reqSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const reqBody = init?.body !== undefined
       ? init.body
       : (input instanceof Request && input.body ? await input.text() : undefined);
-    calls.push({ url: reqUrl, headers: reqHeaders, body: reqBody });
+    calls.push({ url: reqUrl, headers: reqHeaders, body: reqBody, signal: reqSignal });
     return Response.json({ candidates: [{ content: { parts: [{ text: "ok" }] } }] });
   };
 
@@ -156,22 +198,33 @@ test("loader.fetch rewrites /v1 Gemini paths to /v1beta across input forms and p
     method: "POST",
     body: geminiPayload,
   });
-  // 5. URL object already on /v1beta
+  // 5. URL object on /v1 -> /v1beta + ?alt=sse, and URL object already on /v1beta
+  await loader.fetch(new URL("https://ps.air-outer.com/v1/models/gemini-4-neon:streamGenerateContent?alt=sse"), {
+    method: "POST",
+    body: geminiPayload,
+  });
   await loader.fetch(new URL("https://ps.air-outer.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse"), {
     method: "POST",
     body: geminiPayload,
   });
-  // 6. Request object with Request.body and no init.body
+  // 6. Request object with Request.body, no init.body, and AbortSignal preserved
+  const reqAbort = new AbortController();
   await loader.fetch(new Request("https://ps.air-outer.com/v1/models/gemini-4-neon:generateContent", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: geminiPayload,
+    signal: reqAbort.signal,
   }));
   // 7. Request object with init.body override
   await loader.fetch(new Request("https://ps.air-outer.com/v1/models/gemini-4-carbon:streamGenerateContent?alt=sse", {
     method: "POST",
   }), { body: geminiPayload });
-  // 8. Non-Gemini routes stay untouched and do not receive x-goog-api-key
+  // 8. Vendor-prefixed slash model ID URL
+  await loader.fetch("https://ps.air-outer.com/v1/models/google/gemini-2.5-pro:streamGenerateContent?alt=sse", {
+    method: "POST",
+    body: geminiPayload,
+  });
+  // 9. Non-Gemini routes stay untouched and do not receive x-goog-api-key
   await loader.fetch("https://agentrouter.org/v1/models", { method: "GET" });
   await loader.fetch("https://agentrouter.org/v1/responses", {
     method: "POST",
@@ -188,8 +241,10 @@ test("loader.fetch rewrites /v1 Gemini paths to /v1beta across input forms and p
     "https://ps.air-outer.com/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse",
     "https://relay.example/proxy/v1beta/models/gemini-4-neon:generateContent",
     "https://ps.air-outer.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
+    "https://ps.air-outer.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
     "https://ps.air-outer.com/v1beta/models/gemini-4-neon:generateContent",
     "https://ps.air-outer.com/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse",
+    "https://ps.air-outer.com/v1beta/models/google/gemini-2.5-pro:streamGenerateContent?alt=sse",
   ];
 
   for (let i = 0; i < expectedGeminiUrls.length; i++) {
@@ -206,12 +261,17 @@ test("loader.fetch rewrites /v1 Gemini paths to /v1beta across input forms and p
     }
   }
 
-  assert.equal(calls[7].url, "https://agentrouter.org/v1/models");
-  assert.equal(calls[7].headers.has("x-goog-api-key"), false);
-  assert.equal(calls[8].url, "https://agentrouter.org/v1/responses");
-  assert.equal(calls[8].headers.has("x-goog-api-key"), false);
-  assert.equal(calls[9].url, "https://agentrouter.org/v1/chat/completions");
+  assert.equal(calls[6].signal.aborted, false);
+  reqAbort.abort("cancel-test");
+  assert.equal(calls[6].signal.aborted, true);
+  assert.equal(calls[6].signal.reason, "cancel-test");
+
+  assert.equal(calls[9].url, "https://agentrouter.org/v1/models");
   assert.equal(calls[9].headers.has("x-goog-api-key"), false);
+  assert.equal(calls[10].url, "https://agentrouter.org/v1/responses");
+  assert.equal(calls[10].headers.has("x-goog-api-key"), false);
+  assert.equal(calls[11].url, "https://agentrouter.org/v1/chat/completions");
+  assert.equal(calls[11].headers.has("x-goog-api-key"), false);
 });
 
 test("send-codex-headers toggle, active textFilter isolation, and missing key guard on Gemini paths", async t => {

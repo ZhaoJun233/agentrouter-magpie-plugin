@@ -15,10 +15,12 @@
 
 ### 未发布（0.1.10 之后）：上游 Gemini Native 自动适配
 
+> **使用提示**：使用 Gemini 系列模型时，请先接入 Agent（比如 Pi）再进行使用。
+
 - **自动协议分流**：`modelsOf` 根据上游 `/v1/models` 返回的 `supported_endpoint_types`（含 `"gemini"` 时启用；缺省时按 `gemini-*` 模型 ID 兜底）将 Gemini 模型声明为 `@ai-sdk/google` 并指向对应的 `/v1beta` 基地址，不再对 Gemini 发送 `/v1/responses`；非 Gemini 模型继续使用 `@ai-sdk/openai` 与 Responses API，原有 GPT 路由不受影响。
-- **能力与思考强度声明**：为 Gemini 模型声明 1M 上下文（`1048576`，上游明确返回正数 `context_length` / `max_output_tokens` 时优先采用）、多模态输入（文本/图像/音频/视频/PDF）与思考强度 `variants`（如 `gemini-4-neon` 含 `low`/`medium`/`high`/`xhigh`，`gemini-4-carbon` 含 `low`/`medium`/`high`），同时为非 Gemini 模型补齐 `capabilities.reasoning` 与 `capabilities.toolcall`。
-- **路径归一化与认证请求头**：`loader.fetch` 自动将宿主可能发往 `/v1/models/{id}:generateContent` 或 `:streamGenerateContent`（含 `?alt=sse` 与自定义子路径）的请求归一化为 `/v1beta/models/...`，按 `send-codex-headers` 开关保留受认可的客户端 `User-Agent`，并同时附带 `x-goog-api-key` 与 `Authorization: Bearer`。
-- **边界与兼容性**：三个 `/responses` 正文开关（`codex-session-repair`、`portable-responses`、`text-filter`）只作用于 `POST .../responses`，不会改动 Gemini `generateContent` 请求体；`send-codex-headers` 与可配置 `retryAfterSeconds`（含 Gemini 单元素数组错误封套 `[{"error": ...}]` 的 429/5xx 保守识别与业务错误否决）同样生效。专项验证运行 `npm run test:gemini`。
+- **能力与思考强度声明**：为 Gemini 模型声明 1M 上下文（`1048576`，上游明确返回正数 `context_length` / `max_output_tokens` 时优先采用）、多模态输入（文本/图像/音频/视频/PDF）与思考强度 `variants`（如 `gemini-4-neon` 含 `low`/`medium`/`high`/`xhigh`，`gemini-4-carbon` 含 `low`/`medium`/`high`），同时为非 Gemini 模型（含降级默认列表）补齐 `capabilities.reasoning` 与 `capabilities.toolcall`。
+- **路径归一化与认证请求头**：`loader.fetch` 自动将宿主可能发往 `/v1/models/{id}:generateContent` 或 `:streamGenerateContent`（含 `?alt=sse`、自定义子路径与含 `/` 的模型 ID）的请求归一化为 `/v1beta/models/...`，按 `send-codex-headers` 开关保留受认可的客户端 `User-Agent`，并同时附带 `x-goog-api-key` 与 `Authorization: Bearer`。
+- **边界与兼容性**：三个 `/responses` 正文开关（`codex-session-repair`、`portable-responses`、`text-filter`）只作用于 `POST .../responses`，不会改动 Gemini `generateContent` 请求体；`send-codex-headers` 与可配置 `retryAfterSeconds` 同样生效，`response.mjs` 对 HTTP `200`/`400`/`429` JSON 及 HTTP `200` SSE 中的单元素数组错误封套 `[{"error": ...}]`（含假 200 内的 5xx 错误体）保守识别并保留业务错误否决，原生 HTTP 5xx JSON 数组直接透传。专项验证运行 `npm run test:gemini`。
 
 ### 0.1.10：会话资源清理与中文功能选项
 
@@ -313,7 +315,7 @@ AgentRouter 的网关只回应它认识的客户端 —— 白名单里是它**�
 | `curl/8.0` | `401 unauthorized client detected` |
 | 空（删掉） | `401` |
 
-**这条只管模型网关**（`/v1/models`、`/v1/responses`）。站点自己的路由（`/api/...`）不看这个头，浏览器 UA 也一样能用；反过来，`codex_cli_rs` 也不会帮忙过滑动验证码。
+**这条只管模型网关**（`/v1/models`、`/v1/responses` 以及 Gemini `/v1beta/models/*:generateContent` 等）。站点自己的路由（`/api/...`）不看这个头，浏览器 UA 也一样能用；反过来，`codex_cli_rs` 也不会帮忙过滑动验证码。
 
 所以请求头在这里不是装饰，是**决定成败**的东西。插件默认发 Codex CLI 的头，可通过开关和以下配置层控制：
 
@@ -337,15 +339,15 @@ AgentRouter 的网关只回应它认识的客户端 —— 白名单里是它**�
 
 `sk-` key 不能代替账号访问令牌。`/api/user/token` 会重新生成访问令牌，使旧令牌失效；插件不调用此接口，GitHub 流程用你填写的系统访问令牌查找已有模型 key 并随成功认证保存，不会把它当作模型 key。
 
-## 协议：只有 Responses API
+## 协议：Responses API 与 Gemini Native
 
-AgentRouter 的模型**不支持** `/v1/chat/completions`：
+AgentRouter 的非 Gemini 模型**不支持** `/v1/chat/completions`：
 
 ```
 400 模型 gpt-5.6-sol 不支持 /v1/chat/completions 接口，请改用 /v1/responses
 ```
 
-所以 provider 声明为 `npm: "@ai-sdk/openai"`（Responses）。agent 发 Chat / Anthropic 请求时，由 magpie 网关负责翻译。
+因此 provider 默认与非 Gemini 模型声明为 `npm: "@ai-sdk/openai"`（Responses API）；对于上游返回 `"gemini"` 端点的模型（缺省时按 `gemini-*` 兜底），插件自动声明为 `@ai-sdk/google` 并路由到对应站点的 `/v1beta` 原生接口，由 magpie 网关负责协议翻译与分发。使用 Gemini 系列模型时，请先接入 Agent（比如 Pi）再进行使用。
 
 ### 跨 OpenAI 资源的历史条目错误（0.1.2）
 
@@ -650,10 +652,11 @@ docker exec magpie magpie plugin options word-guard '{
 在仓库根目录运行：
 
 ```bash
-npm test                 # Node.js 插件与本地签到回归
+npm test                    # Node.js 插件与本地签到回归
+npm run test:gemini         # Gemini Native 适配、路径归一化与错误封套专项回归
 npm run test:session-repair # 会话资源清理、开关与中文说明专项回归
-npm run test:policy      # PR 元数据规则回归
-npm run test:headers     # 需要 Python 3；仅执行维护脚本的 Python 部分，不调用 Docker
+npm run test:policy         # PR 元数据规则回归
+npm run test:headers        # 需要 Python 3；仅执行维护脚本的 Python 部分，不调用 Docker
 ```
 
 ## 文件
@@ -664,6 +667,7 @@ npm run test:headers     # 需要 Python 3；仅执行维护脚本的 Python 部
 - `package.json` — 包描述
 - `set-ar-headers.sh` — 改请求头的小工具
 - `usage.test.mjs` — 额度读取、登录与 HTTP 错误回归测试
+- `gemini-compat.test.mjs` — Gemini Native 适配、路径归一化与错误封套回归测试
 - `loader-stream.test.mjs` — 流内错误、空完成、成功字节、工具调用等回归测试
 - `response-bounds.test.mjs` — 有界缓存、检查超时与取消测试（统一运行 `npm test`）
 
