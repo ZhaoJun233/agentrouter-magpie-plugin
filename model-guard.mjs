@@ -3,6 +3,8 @@
 const MAX_BYTES = 64 * 1024 * 1024;
 const INSPECTION_MS = 10 * 60 * 1000;
 const DEFAULT_MAX_ATTEMPTS = 3;
+const GEMINI_MODEL_ACTION = /^\/models\/([^/:]+(?:\/[^/:]+)*):(?:generateContent|streamGenerateContent)$/;
+const guardTerminalResponses = new WeakSet();
 const normalize = value => typeof value === "string" ? value.trim().replace(/^models\//, "") : "";
 
 export function modelAttemptLimit(value) {
@@ -19,9 +21,15 @@ function stopped(signal) {
 
 function terminal(code, message, details = {}) {
   // 400 is intentional: 429 and 5xx invite SDK/gateway retries and failover.
-  return Response.json({ error: {
+  const response = Response.json({ error: {
     type: "invalid_request_error", code, message, retryable: false, ...details,
   } }, { status: 400 });
+  guardTerminalResponses.add(response);
+  return response;
+}
+
+export function isGuardTerminalResponse(response) {
+  return guardTerminalResponses.has(response);
 }
 
 async function readBytes(stream, { signal, maxBytes, timeoutMs }) {
@@ -61,7 +69,7 @@ async function readBytes(stream, { signal, maxBytes, timeoutMs }) {
 }
 
 async function snapshotBody(target, init, limits) {
-  const body = init.body ?? (target instanceof Request ? target.body : null);
+  const body = init.body !== undefined ? init.body : (target instanceof Request ? target.body : null);
   if (body == null || typeof body === "string") return body;
   if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
   if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice();
@@ -72,7 +80,9 @@ async function snapshotBody(target, init, limits) {
 
 async function bodyText(body) {
   if (typeof body === "string") return body;
-  if (body instanceof Uint8Array) return new TextDecoder("utf-8", { fatal: true }).decode(body);
+  if (body instanceof Uint8Array) {
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(body); } catch { return null; }
+  }
   if (body instanceof Blob && body.size <= MAX_BYTES) return body.text();
   return null;
 }
@@ -81,12 +91,37 @@ function requestRoute(target, init) {
   let url;
   try { url = new URL(target instanceof Request ? target.url : target); } catch { return null; }
   if ((init.method ?? (target instanceof Request ? target.method : "GET")).toUpperCase() !== "POST") return null;
-  const gemini = /\/models\/(.+):(?:generateContent|streamGenerateContent)$/.exec(url.pathname);
-  if (gemini) return { protocol: "gemini", model: normalize(decodeURIComponent(gemini[1])) };
+  const idx = url.pathname.lastIndexOf("/models/");
+  if (idx >= 0) {
+    const gemini = GEMINI_MODEL_ACTION.exec(url.pathname.slice(idx));
+    if (gemini) {
+      try { return { protocol: "gemini", model: normalize(decodeURIComponent(gemini[1])) }; } catch { return null; }
+    }
+  }
   if (url.pathname.endsWith("/responses")) return { protocol: "responses" };
   if (url.pathname.endsWith("/chat/completions")) return { protocol: "chat" };
   if (url.pathname.endsWith("/messages")) return { protocol: "anthropic" };
   return null;
+}
+
+function hasResponsesPartOutput(part) {
+  if (!part || typeof part !== "object") return true;
+  if (!["output_text", "summary_text", "refusal"].includes(part.type)) return true;
+  if (Object.keys(part).some(key => !["type", "text", "refusal", "annotations", "logprobs"].includes(key))) return true;
+  return (part.text !== undefined && (typeof part.text !== "string" || part.text.length > 0)) ||
+    (part.refusal !== undefined && (typeof part.refusal !== "string" || part.refusal.length > 0)) ||
+    (part.annotations !== undefined && (!Array.isArray(part.annotations) || part.annotations.length > 0)) ||
+    (part.logprobs !== undefined && (!Array.isArray(part.logprobs) || part.logprobs.length > 0));
+}
+
+function hasResponsesItemOutput(item) {
+  if (!item || typeof item !== "object") return true;
+  if (item.type !== "message" && item.type !== "reasoning") return true;
+  if (Object.keys(item).some(key => !["type", "id", "role", "status", "content", "summary"].includes(key))) return true;
+  for (const key of ["content", "summary"]) {
+    if (item[key] !== undefined && (!Array.isArray(item[key]) || item[key].some(hasResponsesPartOutput))) return true;
+  }
+  return false;
 }
 
 function inspectPayload(payload, protocol, result, event = "") {
@@ -109,7 +144,10 @@ function inspectPayload(payload, protocol, result, event = "") {
        (protocol === "anthropic" && !/^(?:message(?:_|$)|content_block_|ping$)/.test(payload.type)))) return;
   const hasOutput = protocol === "gemini" ? Array.isArray(payload.candidates) && payload.candidates.some(item => item?.content?.parts?.length > 0)
     : protocol === "responses" ? (typeof payload.delta === "string" && payload.delta.length > 0) ||
-      payload.item != null || payload.part != null || payload.output?.length > 0 || payload.response?.output?.length > 0
+      (payload.item != null && hasResponsesItemOutput(payload.item)) ||
+      (payload.part != null && hasResponsesPartOutput(payload.part)) ||
+      (Array.isArray(payload.output) ? payload.output.some(hasResponsesItemOutput) : payload.output != null) ||
+      (Array.isArray(payload.response?.output) ? payload.response.output.some(hasResponsesItemOutput) : payload.response?.output != null)
       : protocol === "anthropic" ? payload.content?.length > 0 || payload.message?.content?.length > 0 ||
         payload.content_block != null || payload.delta != null
         : Array.isArray(payload.choices) && payload.choices.some(choice => {
@@ -120,7 +158,7 @@ function inspectPayload(payload, protocol, result, event = "") {
   if (hasOutput) result.sawOutput = true;
   const candidates = protocol === "gemini" ? [payload.modelVersion]
     : protocol === "responses" ? [payload.model, payload.response?.model]
-      : protocol === "anthropic" ? [payload.model, payload.type === "message_start" ? payload.message?.model : undefined]
+      : protocol === "anthropic" ? [payload.model, (payload.type === "message_start" || event === "message_start") ? payload.message?.model : undefined]
         : [payload.model];
   for (const candidate of candidates) {
     const model = normalize(candidate);
@@ -197,20 +235,33 @@ export async function fetchWithModelGuard(target, init = {}, {
     stopped(signal);
     const headers = new Headers(target instanceof Request ? target.headers : undefined);
     new Headers(init.headers ?? {}).forEach((value, key) => headers.set(key, value));
-    // Gemini identifies its model in the URL. Other compressed request bodies
-    // have no inspectable requested ID and keep the existing passthrough.
+    // Gemini identifies its model in the URL. Other compressed or non-JSON
+    // request bodies have no inspectable requested ID and keep passthrough.
     const encoded = headers.has("content-encoding") && headers.get("content-encoding").toLowerCase() !== "identity";
-    if (encoded && !route.model) return fetch(target, init);
+    if (encoded && !route.model) {
+      sending = true;
+      return await fetch(target, init);
+    }
+    const mediaType = headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+    if (!route.model && mediaType && mediaType !== "application/json" && !mediaType.endsWith("+json")) {
+      sending = true;
+      return await fetch(target, init);
+    }
     const body = await snapshotBody(target, init, limits);
     if (body != null) prepared = { ...init, body };
     if (!route.model) {
       const text = await bodyText(body);
       let json;
-      try { json = JSON.parse(text); } catch { /* No identifiable model. */ }
+      if (text != null) {
+        try { json = JSON.parse(text); } catch { /* No identifiable model. */ }
+      }
       route.model = normalize(json?.model);
     }
     // Missing metadata is inconclusive, never a reason to retry.
-    if (!route.model) return fetch(target, prepared);
+    if (!route.model) {
+      sending = true;
+      return await fetch(target, prepared);
+    }
     const actualModels = [];
     for (let attempt = 1; attempt <= attemptLimit; attempt++) {
       stopped(signal);
@@ -219,7 +270,9 @@ export async function fetchWithModelGuard(target, init = {}, {
       sending = false;
       const inspected = await inspectResponse(upstream, route.protocol, limits);
       stopped(signal);
-      const declaredModels = [...(inspected.models ?? []), ...(inspected.sawOutput ? inspected.failureModels : [])];
+      const declaredModels = inspected.upstreamFailure
+        ? (inspected.sawOutput ? [...(inspected.models ?? []), ...(inspected.failureModels ?? [])] : [])
+        : (inspected.models ?? []);
       const mismatch = declaredModels.find(model => model !== route.model);
       if (!mismatch) return inspected.response;
       actualModels.push(mismatch);

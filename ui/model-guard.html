@@ -9,7 +9,7 @@
   <script src="model-guard.js" defer></script>
 </head>
 <body>
-  <form id="model-guard-form" novalidate>
+  <div id="model-guard-form" class="panel-form" role="region" aria-label="实际模型校验">
     <fieldset id="model-guard-controls" disabled>
       <label class="switch-row" for="model-guard-enabled">
         <span>
@@ -27,10 +27,10 @@
       </div>
 
       <div class="actions">
-        <button id="save-model-guard" type="submit">保存设置</button>
+        <button id="save-model-guard" type="button">保存设置</button>
       </div>
     </fieldset>
     <p id="model-guard-status" class="status" role="status" aria-live="polite" aria-atomic="true">正在读取设置…</p>
-  </form>
+  </div>
 </body>
 </html>

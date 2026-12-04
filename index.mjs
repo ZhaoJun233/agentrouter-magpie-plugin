@@ -3,7 +3,7 @@ import { prepareRequest } from "./request.mjs";
 import { loadTextFilter } from "./content-filter.mjs";
 import { parseGithubCookie } from "./github-cookie.mjs";
 import { SessionRepairError } from "./session-repair.mjs";
-import { fetchWithModelGuard } from "./model-guard.mjs";
+import { fetchWithModelGuard, isGuardTerminalResponse } from "./model-guard.mjs";
 
 // AgentRouter (agentrouter.org) for magpie / OpenCode.
 //
@@ -1343,9 +1343,11 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
                 type: "invalid_request_error", code: error.code, message: error.message,
               } }, { status: 400 });
             }
-            return explainResponse(await fetchWithModelGuard(target, prepared, {
+            const guarded = await fetchWithModelGuard(target, prepared, {
               enabled: modelGuardEnabled(), maxAttempts: options?.maxModelAttempts,
-            }), {
+            });
+            if (isGuardTerminalResponse(guarded)) return guarded;
+            return explainResponse(guarded, {
               retryAfterSeconds: meta(auth, "retryAfterSeconds") ?? options?.retryAfterSeconds,
             });
           },

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import plugin from "./index.mjs";
 import { fetchWithModelGuard } from "./model-guard.mjs";
@@ -702,5 +703,114 @@ test("direct helper falls back to three for malformed, fractional, unsafe, and n
   for (let index = 0; index < values.length; index++) {
     await assertMismatch(await fetchWithModelGuard(geminiUrl, { method: "POST", body: "{}" }, { maxAttempts: values[index] }));
     assert.equal(calls.length, (index + 1) * 3, `case ${index}: ${String(values[index])}`);
+  }
+});
+
+test("panel assets avoid sandbox-blocked form submission and use Magpie theme variables", async () => {
+  const [html, js, css] = await Promise.all([
+    readFile(new URL("ui/model-guard.html", import.meta.url), "utf8"),
+    readFile(new URL("ui/model-guard.js", import.meta.url), "utf8"),
+    readFile(new URL("ui/model-guard.css", import.meta.url), "utf8"),
+  ]);
+  assert.ok(!/<form\b/i.test(html), "panel must not rely on <form> inside sandbox='allow-scripts'");
+  assert.ok(!/type\s*=\s*["']submit["']/i.test(html), "save button must use type='button'");
+  assert.ok(/id="save-model-guard"[^>]*type="button"/.test(html));
+  assert.ok(js.includes('save.addEventListener("click"'));
+  assert.ok(js.includes('attempts.addEventListener("keydown"'));
+  assert.ok(!js.includes('addEventListener("submit"'));
+  assert.ok(css.includes("--magpie-line") && css.includes("--magpie-red"));
+  assert.ok(!css.includes("--magpie-border") && !css.includes("--magpie-danger"));
+});
+
+test("Gemini route parsing uses the final /models/ action segment and ignores malformed percent encoding", async t => {
+  const proxyUrl = "https://agentrouter.org/models/proxy/v1beta/models/gemini-4-carbon:generateContent";
+  const malformedUrl = "https://agentrouter.org/v1beta/models/gemini%ZZ:generateContent";
+  const accepted = JSON.stringify({ modelVersion: carbon, candidates: [{ content: { parts: [{ text: "ok" }] } }] });
+  const malformedReply = JSON.stringify({ modelVersion: flash, candidates: [] });
+  const { loader, calls } = await load(t, [
+    () => Response.json({ modelVersion: flash }),
+    () => new Response(accepted, { headers: { "content-type": "application/json" } }),
+    () => new Response(malformedReply, { headers: { "content-type": "application/json" } }),
+  ]);
+  const proxyRes = await loader.fetch(proxyUrl, { method: "POST", body: "{}" });
+  assert.equal(proxyRes.status, 200);
+  assert.equal(await proxyRes.text(), accepted);
+  assert.equal(calls.length, 2);
+
+  const malformedRes = await loader.fetch(malformedUrl, { method: "POST", body: "{}" });
+  assert.equal(malformedRes.status, 200);
+  assert.equal(await malformedRes.text(), malformedReply);
+  assert.equal(calls.length, 3);
+});
+
+test("non-JSON and invalid UTF-8 request bodies pass through without triggering model inspection errors", async t => {
+  const badUtf8 = new Uint8Array([0xff, 0xfe, 0x00, 0x01]);
+  const { loader, calls } = await load(t, [
+    () => Response.json({ model: "gpt-6-astra" }),
+    () => Response.json({ model: "gpt-6-astra" }),
+  ]);
+  const plainRes = await loader.fetch(responseUrl, {
+    method: "POST",
+    body: JSON.stringify({ model: "gpt-6.1-sol" }),
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  });
+  assert.equal(plainRes.status, 200);
+  const badUtf8Res = await loader.fetch(responseUrl, {
+    method: "POST",
+    body: badUtf8,
+    headers: { "content-type": "application/json" },
+  });
+  assert.equal(badUtf8Res.status, 200);
+  assert.equal(calls.length, 2);
+});
+
+test("zero-output prelude mismatch followed by upstream error preserves upstream rate limit or business error", async t => {
+  const requested = "gpt-6.1-sol";
+  const actual = "gpt-6-astra";
+  const prelude = event({ type: "response.created", response: { model: actual, output: [] } }, "response.created") +
+    event({ type: "response.output_item.added", item: { type: "message", role: "assistant", status: "in_progress", content: [] } }, "response.output_item.added") +
+    event({ type: "response.content_part.added", part: { type: "output_text", text: "", annotations: [], logprobs: [] } }, "response.content_part.added");
+  const rateFailed = prelude + event({ type: "response.failed", response: {
+    status: "failed", model: actual, error: { code: "rate_limit_exceeded", message: "fixture rate limited" },
+  } }, "response.failed");
+  const authFailed = prelude + event({ type: "response.failed", response: {
+    status: "failed", model: actual, error: { code: "invalid_api_key", message: "fixture invalid key" },
+  } }, "response.failed");
+  const { loader, calls } = await load(t, [
+    () => sse(rateFailed, { "retry-after": "29" }),
+    () => sse(authFailed),
+  ]);
+  const rateRes = await loader.fetch(responseUrl, { method: "POST", body: JSON.stringify({ model: requested, input: "hello" }) });
+  assert.equal(rateRes.status, 429);
+  assert.equal(rateRes.headers.get("retry-after"), "29");
+  assert.equal((await rateRes.json()).error.type, "agent_router_upstream_rate_limit");
+
+  const authRes = await loader.fetch(responseUrl, { method: "POST", body: JSON.stringify({ model: requested, input: "hello" }) });
+  assert.equal(authRes.status, 200);
+  assert.equal(await authRes.text(), authFailed);
+  assert.equal(calls.length, 2);
+});
+
+test("Anthropic event: message_start without payload.type still checks message.model", async t => {
+  const requested = "claude-opus-4-6";
+  const actual = "claude-haiku-4-5";
+  const wire = event({ message: { id: "msg-fixture", role: "assistant", model: actual, content: [] } }, "message_start") +
+    event({ index: 0, delta: { type: "text_delta", text: "discarded" } }, "content_block_delta");
+  const { loader, calls } = await load(t, Array.from({ length: 3 }, () => () => sse(wire)));
+  await assertMismatch(await loader.fetch("https://agentrouter.org/v1/messages", {
+    method: "POST",
+    body: JSON.stringify({ model: requested, max_tokens: 100, messages: [{ role: "user", content: "hello" }] }),
+  }), requested, actual, 3);
+  assert.equal(calls.length, 3);
+});
+
+test("pathological modelVersion strings never turn terminal 400 mismatch errors into 429 or 503", async t => {
+  for (const weirdModel of ["currently experiencing high demand", "exceeded token rate limit"]) {
+    const { loader, calls } = await load(t, Array.from({ length: 2 }, () => () => Response.json({ modelVersion: weirdModel })), {
+      maxAttempts: 2,
+    });
+    const res = await loader.fetch(geminiUrl, { method: "POST", body: "{}" });
+    assert.equal(calls.length, 2);
+    await assertMismatch(res, carbon, weirdModel, 2);
   }
 });

@@ -1,7 +1,6 @@
 (() => {
   "use strict";
 
-  const form = document.getElementById("model-guard-form");
   const controls = document.getElementById("model-guard-controls");
   const enabled = document.getElementById("model-guard-enabled");
   const attemptsRow = document.getElementById("model-guard-attempts-row");
@@ -63,8 +62,9 @@
     render();
   });
 
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  // Magpie frames panels with sandbox="allow-scripts" (no allow-forms) and
+  // form-action 'none', so use explicit click/Enter handlers instead of form submit.
+  async function saveSettings() {
     if (!ready || saving) return;
     const requestedAttempts = readAttempts();
     if (enabled.checked && requestedAttempts === null) {
@@ -97,6 +97,16 @@
       saving = false;
       render();
     }
+  }
+
+  save.addEventListener("click", () => {
+    void saveSettings();
+  });
+
+  attempts.addEventListener("keydown", event => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void saveSettings();
   });
 
   async function initialize() {
