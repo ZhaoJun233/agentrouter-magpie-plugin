@@ -3,6 +3,7 @@ import { prepareRequest } from "./request.mjs";
 import { loadTextFilter } from "./content-filter.mjs";
 import { parseGithubCookie } from "./github-cookie.mjs";
 import { SessionRepairError } from "./session-repair.mjs";
+import { fetchWithModelGuard } from "./model-guard.mjs";
 
 // AgentRouter (agentrouter.org) for magpie / OpenCode.
 //
@@ -1149,6 +1150,9 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
   const portableResponses = () => input?.magpie?.option?.(PROVIDER, "portable-responses") !== false;
   const textFilterEnabled = () => input?.magpie?.option?.(PROVIDER, "text-filter") !== false;
   const sessionRepairEnabled = () => input?.magpie?.option?.(PROVIDER, "codex-session-repair") === true;
+  // Provider panels save typed plugin options; auth.options only supports
+  // booleans in Magpie. Keep the panel's toggle and count in one settings store.
+  const modelGuardEnabled = () => options?.modelGuardEnabled !== false;
   return {
     // The provider before anyone signs in: the models the vendor serves, so the
     // row has something to show, and the shape each listed one takes.
@@ -1300,7 +1304,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
 
       // Inline replay avoids resource-local item lookups when complete contents
       // are present. Server-only references and unknown kinds stay untouched.
-      // Response normalization preserves successful bytes and never retries.
+      // Only explicit model mismatches retry, up to the user's attempt limit.
       async loader(getAuth, provider) {
         const auth = (await getAuth()) ?? {};
         const textFilter = textFilterEnabled() ? await loadTextFilter() : null;
@@ -1339,7 +1343,9 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
                 type: "invalid_request_error", code: error.code, message: error.message,
               } }, { status: 400 });
             }
-            return explainResponse(await fetch(target, prepared), {
+            return explainResponse(await fetchWithModelGuard(target, prepared, {
+              enabled: modelGuardEnabled(), maxAttempts: options?.maxModelAttempts,
+            }), {
               retryAfterSeconds: meta(auth, "retryAfterSeconds") ?? options?.retryAfterSeconds,
             });
           },

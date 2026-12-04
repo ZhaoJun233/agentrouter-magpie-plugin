@@ -151,7 +151,7 @@ test("loader.fetch rewrites /v1 Gemini paths to /v1beta across input forms and p
     const reqHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     const reqSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const reqBody = init?.body !== undefined
-      ? init.body
+      ? typeof init.body === "string" ? init.body : await new Response(init.body).text()
       : (input instanceof Request && input.body ? await input.text() : undefined);
     calls.push({ url: reqUrl, headers: reqHeaders, body: reqBody, signal: reqSignal });
     return Response.json({ candidates: [{ content: { parts: [{ text: "ok" }] } }] });

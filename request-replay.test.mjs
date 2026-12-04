@@ -90,13 +90,13 @@ test("over-limit and explicitly non-JSON bodies are not rewritten", async t => {
   const body = JSON.stringify({ ...history(), extra: "x".repeat(4 * 1024 * 1024) });
   const seen = await capture(t, url, { method: "POST", body }); assert.equal(seen.init.body, body);
 });
-test("aborting a stalled Request clone promptly preserves the caller signal", async t => {
+test("aborting a stalled Request clone stops before forwarding an aborted request", async t => {
   const controller = new AbortController();
   const req = new Request(url, { method: "POST", body: new ReadableStream({ start() {} }), duplex: "half" });
   t.after(() => { void req.body.cancel().catch(() => {}); });
   const pending = capture(t, req, { signal: controller.signal });
   const timer = setTimeout(() => controller.abort(), 10); t.after(() => clearTimeout(timer));
-  const seen = await pending; assert.equal(seen.init.signal, controller.signal); assert.equal(seen.init.body, undefined);
+  await assert.rejects(pending, error => error === controller.signal.reason);
 });
 test("HTTP 200 early resource failures become actionable 400 without retries", async t => {
   const old = globalThis.fetch; t.after(() => { globalThis.fetch = old; }); let calls = 0;

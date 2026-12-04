@@ -1,0 +1,123 @@
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+  padding: 14px 16px;
+  color: var(--magpie-fg, CanvasText);
+  background: var(--magpie-bg, Canvas);
+  font: 13px/1.5 var(--magpie-font, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+}
+
+form {
+  max-width: 640px;
+}
+
+fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.switch-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  cursor: pointer;
+}
+
+.control-title {
+  display: block;
+  font-weight: 600;
+}
+
+.control-description {
+  display: block;
+  margin: 5px 0 0;
+  color: var(--magpie-muted, GrayText);
+  font-size: 12px;
+}
+
+input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--magpie-accent, Highlight);
+}
+
+.attempts-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 20px;
+  margin-top: 16px;
+}
+
+.attempts-row p {
+  grid-column: 1 / -1;
+}
+
+input[type="number"] {
+  box-sizing: border-box;
+  width: 100px;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 1px solid var(--magpie-border, ButtonBorder);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--magpie-bg, Canvas);
+  font: inherit;
+}
+
+.actions {
+  margin-top: 16px;
+}
+
+button {
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--magpie-border, ButtonBorder);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--magpie-bg, Canvas);
+  font: inherit;
+  cursor: pointer;
+}
+
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--magpie-accent, Highlight);
+  outline-offset: 2px;
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--magpie-danger, #c23232);
+}
+
+fieldset:disabled .switch-row,
+button:disabled {
+  cursor: default;
+}
+
+button:disabled {
+  opacity: 0.6;
+}
+
+.status {
+  min-height: 1.5em;
+  margin: 10px 0 0;
+  color: var(--magpie-muted, GrayText);
+  font-size: 12px;
+}
+
+.status[data-error="true"] {
+  color: var(--magpie-danger, #c23232);
+}
