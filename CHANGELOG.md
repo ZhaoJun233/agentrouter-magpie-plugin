@@ -2,14 +2,15 @@
 
 [使用说明](<README.md>) · [优化设计与兼容边界](<docs/OPTIMIZATION.md>)
 
-本页记录源码行为，当前版本为 **0.1.12**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+本页记录源码行为，当前版本为 **0.1.13**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
 
-## 未发布
+## 0.1.13 — 2026-12-04
 
-- 新增默认开启的实际模型校验，比较 Gemini Native、Responses、Chat 与 Anthropic Messages 的协议模型元数据；明确错配时整条丢弃，复用同一份已处理请求。总请求次数可手动设置，最小 2、默认 3（包含首次请求），达到连续错配预算后返回 HTTP 400 并停止；匹配即只返回该次回答。
-- 在 AgentRouter 编辑页提供官方 provider 面板，开启后显示次数数字框、关闭时隐藏，保存 `modelGuardEnabled` / `maxModelAttempts`；不把数值放入仅支持布尔值的 `auth.options`，不新增依赖或认证字段。
-- 开启校验时成功 JSON / SSE 完整暂存后交付，覆盖末尾模型字段、后续变化及错配后晚到错误；每次读取上限为 64 MiB / 10 分钟，取消、读取失败或检查未完成时不放行部分回答。缺失模型声明无法验证，普通上游错误不因校验追加重试。
-- 增加 JSON / SSE、次数配置、请求重放、取消、读取边界与错误模型输出隔离的合成测试；文档说明流式显示延迟、重复计费和上游内置工具可能重复执行的风险。本功能提议为原有不自动重试约定增加模型错配例外，合并范围与默认行为仍需维护者评审。
+- 完成 [Issue #23](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/23) 与 [PR #24](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/pull/24)（合并提交 `2e5da55`）：新增默认开启的**实际模型校验**（[model-guard.mjs](<model-guard.mjs>)），比较 Gemini Native（`modelVersion`）、Responses（`model` / `response.model`）、Chat（`model`）与 Anthropic Messages（`model` / `message_start.message.model`）的协议模型元数据；明确错配时整条丢弃并复用同一份已处理请求。总请求次数可手动设置，最小 2、默认 3（包含首次请求），连续错配达到预算后返回 HTTP 400（`agentrouter_model_mismatch`，`retryable: false`）并停止；任意一次匹配即只返回该次回答。
+- 在 AgentRouter 编辑页新增官方 `magpie.panels` 校验面板（`ui/model-guard.{html,js,css}`），开启后显示次数数字框、关闭时隐藏，保存 `modelGuardEnabled` / `maxModelAttempts`；采用 `button[type="button"]` 的 `click` 与 `Enter` 键保存（兼容 Magpie `sandbox="allow-scripts"` 与 `form-action 'none'` 沙箱策略）及官方主题变量 `--magpie-line` / `--magpie-red` / `--magpie-card`，不把数值放入仅支持布尔值的 `auth.options`。
+- 开启校验时成功 JSON / SSE 完整暂存后交付，覆盖末尾模型字段、后续变化及错配后晚到错误；每次读取上限为 64 MiB / 10 分钟，取消、读取失败或检查未完成时不放行部分回答。安全解析最后的 `/models/...` 路径段与 URI 编码，显式非 JSON 或非法 UTF-8 请求体直接透传；零输出前置错误（如空 `response.created` 紧接 `response.failed`）交由 `explainResponse` 保留上游 429 / 业务错误，`isGuardTerminalResponse` 保护终态 400 不被二次改写。缺失模型声明无法验证，普通上游错误不因校验追加重试。
+- 新增 70 项模型校验合成回归测试（[model-guard.test.mjs](<model-guard.test.mjs>)），覆盖 JSON / SSE、次数配置、请求重放、取消、读取边界、面板沙箱及零输出错误隔离，并在文档同步记录流式显示延迟、重复计费、上游内置工具可能重复执行风险与不自动重试边界的模型错配例外。
+- npm 安装示例、当前登录流程与升级指南固定到 0.1.13，GitHub Release 附带完整 tarball（含 `model-guard.mjs` 与 `ui/`）及 `SHA256SUMS`。
 
 ## 0.1.12 — 2026-12-03
 
