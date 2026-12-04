@@ -6,7 +6,8 @@
   "main": "./index.mjs",
   "scripts": {
     "test:policy": "node --test .github/scripts/pr-policy.test.cjs",
-    "test": "node --test body-inspection.test.mjs usage.test.mjs loader-stream.test.mjs response-bounds.test.mjs checkin.test.mjs local-checkin.test.mjs local-checkin.integration.test.mjs windows-acl.test.mjs request-replay.test.mjs content-filter.test.mjs auth-guidance.test.mjs auth-flow.test.mjs resource-compat.test.mjs auth-request-boundary.test.mjs response-preservation.test.mjs session-repair.test.mjs gemini-compat.test.mjs",
+    "test": "node --test body-inspection.test.mjs usage.test.mjs loader-stream.test.mjs response-bounds.test.mjs checkin.test.mjs local-checkin.test.mjs local-checkin.integration.test.mjs windows-acl.test.mjs request-replay.test.mjs content-filter.test.mjs auth-guidance.test.mjs auth-flow.test.mjs resource-compat.test.mjs auth-request-boundary.test.mjs response-preservation.test.mjs session-repair.test.mjs gemini-compat.test.mjs model-guard.test.mjs",
+    "test:model-guard": "node --test model-guard.test.mjs",
     "test:gemini": "node --test gemini-compat.test.mjs",
     "test:session-repair": "node --test session-repair.test.mjs",
     "test:headers": "python3 set-ar-headers.test.py"
@@ -14,6 +15,8 @@
   "exports": "./index.mjs",
   "files": [
     "index.mjs",
+    "model-guard.mjs",
+    "ui",
     "response.mjs",
     "request.mjs",
     "session-repair.mjs",
@@ -43,9 +46,18 @@
     "url": "git+https://github.com/ZhaoJun233/agentrouter-magpie-plugin.git"
   },
   "magpie": {
+    "panels": [
+      {
+        "slot": "provider",
+        "file": "ui/model-guard.html",
+        "title": "实际模型校验"
+      }
+    ],
     "maxConcurrency": 2,
     "options": {
-      "retryAfterSeconds": 10
+      "retryAfterSeconds": 10,
+      "modelGuardEnabled": true,
+      "maxModelAttempts": 3
     }
   }
 }

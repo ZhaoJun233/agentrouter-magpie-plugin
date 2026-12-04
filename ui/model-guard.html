@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>实际模型校验</title>
+  <link rel="stylesheet" href="model-guard.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="model-guard.js" defer></script>
+</head>
+<body>
+  <div id="model-guard-form" class="panel-form" role="region" aria-label="实际模型校验">
+    <fieldset id="model-guard-controls" disabled>
+      <label class="switch-row" for="model-guard-enabled">
+        <span>
+          <span class="control-title">校验实际返回模型</span>
+          <span class="control-description" id="model-guard-description">开启后先完整接收并校验回答，发现模型不匹配就丢弃并重新请求。</span>
+        </span>
+        <input id="model-guard-enabled" type="checkbox" role="switch" aria-describedby="model-guard-description" aria-controls="model-guard-attempts-row">
+      </label>
+
+      <div id="model-guard-attempts-row" class="attempts-row" hidden>
+        <label class="control-title" for="max-model-attempts">最多请求次数</label>
+        <input id="max-model-attempts" name="maxModelAttempts" type="number" min="2" step="1" inputmode="numeric" value="3" aria-describedby="attempts-help attempts-summary" disabled>
+        <p id="attempts-help" class="control-description">最小 2，默认 3；也可填写 5、10 等更大的整数。次数包含首次请求，匹配后立即返回。</p>
+        <p id="attempts-summary" class="control-description"></p>
+      </div>
+
+      <div class="actions">
+        <button id="save-model-guard" type="button">保存设置</button>
+      </div>
+    </fieldset>
+    <p id="model-guard-status" class="status" role="status" aria-live="polite" aria-atomic="true">正在读取设置…</p>
+  </div>
+</body>
+</html>
