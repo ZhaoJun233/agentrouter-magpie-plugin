@@ -64,8 +64,15 @@ const SITES = {
 // admits; the rest are the headers a Codex CLI sends beside it.
 const DEFAULT_HEADERS = {
   "User-Agent": "codex_cli_rs/0.101.0",
+  originator: "codex_cli_rs",
   Accept: "application/json",
 };
+const ALLOWED_CLIENT_UA = /^(?:codex_cli_rs|claude-cli|claude-code)\//i;
+const CLAUDE_CLIENT_UA = /^(?:claude-cli|claude-code)\//i;
+const RESERVED_CUSTOM_HEADERS = new Set([
+  "authorization", "proxy-authorization", "cookie", "set-cookie", "new-api-user",
+  "x-api-key", "x-goog-api-key", "host", "content-length", "transfer-encoding", "connection",
+]);
 
 // How many model keys one list read covers. A count at the page size means
 // the list was cut, not that the account has that many.
@@ -74,6 +81,7 @@ const MODEL_KEY_PAGE_SIZE = 50;
 // Models are listed by the vendor, so this is only what to show before a
 // sign-in and the shape (limits, tool calls) each listed model takes.
 const OPENAI_NPM = "@ai-sdk/openai";
+const ANTHROPIC_NPM = "@ai-sdk/anthropic";
 const GEMINI_NPM = "@ai-sdk/google";
 
 const MODEL_SHAPE = {
@@ -84,7 +92,24 @@ const MODEL_SHAPE = {
 };
 
 const GEMINI_INPUT_MODALITIES = { text: true, image: true, audio: true, video: true, pdf: true };
+const VISION_INPUT_MODALITIES = { text: true, image: true, audio: false, video: false, pdf: false };
+const ANTHROPIC_INPUT_MODALITIES = { text: true, image: true, audio: false, video: false, pdf: true };
 const TEXT_OUTPUT_MODALITIES = { text: true, image: false, audio: false, video: false, pdf: false };
+
+const KNOWN_OPENAI_MODELS = {
+  "gpt-6.2-sol": {
+    name: "GPT-6.2 Sol", context: 1050000, output: 128000, attachment: true,
+    input: VISION_INPUT_MODALITIES, variants: ["low", "medium", "high", "xhigh"],
+  },
+  "gpt-6.2-astra": {
+    name: "GPT-6.2 Astra", context: 1050000, output: 128000, attachment: true,
+    input: VISION_INPUT_MODALITIES, variants: ["low", "medium", "high", "xhigh"],
+  },
+};
+const ANTHROPIC_FALLBACK_DEFAULTS = {
+  context: 200000, output: 64000, attachment: true,
+  input: ANTHROPIC_INPUT_MODALITIES, variants: ["low", "medium", "high"],
+};
 
 const GEMINI_MODEL_DEFAULTS = {
   "gemini-4-neon": { name: "Gemini 4 Neon", context: 1048576, output: 65536, variants: ["low", "medium", "high", "xhigh"] },
@@ -103,9 +128,8 @@ const GEMINI_MODEL_ACTION = /^\/models\/[^/:]+(?:\/[^/:]+)*:(?:generateContent|s
 // so the fallback is built from this table instead: a model shown here is one
 // this plugin vouches for.
 const DECLARED_MODELS = {
-  "gpt-5.6-sol": "GPT-5.6 Sol",
-  "gpt-6-astra": "GPT-6 Astra",
-  "gpt-6.1-sol": "GPT-6.1 Sol",
+  "gpt-6.2-sol": "GPT-6.2 Sol",
+  "gpt-6.2-astra": "GPT-6.2 Astra",
 };
 
 // codexHeaders is whether requests are sent as a Codex CLI's, as the
@@ -178,19 +202,37 @@ function modelHeaders(provider) {
   return out;
 }
 
+function filterCustomHeaders(headers) {
+  const out = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (!RESERVED_CUSTOM_HEADERS.has(name.toLowerCase())) out[name] = value;
+  }
+  return out;
+}
+
+function customHeadersOf(provider, auth) {
+  return filterCustomHeaders({
+    ...modelHeaders(provider),
+    ...parseHeaders(provider?.headers),
+    ...parseHeaders(headersText(auth)),
+  });
+}
+
 // headersOf is what a request to the vendor is sent with, lowest to highest:
 // the defaults, the provider's own block (its models' headers, which the
 // editor keeps), and the account's own, each overriding the one before it.
 //
-// The Codex User-Agent is the switch's business; Accept is not a client
-// claim, so it stays whatever the switch says.
+// The Codex User-Agent / originator are the switch's business; Accept is not
+// a client claim, so it stays whatever the switch says. Reserved auth/host
+// transport headers cannot be injected via custom header metadata.
 function headersOf(provider, auth) {
   return {
-    ...(codexHeaders() ? { "User-Agent": DEFAULT_HEADERS["User-Agent"] } : {}),
+    ...(codexHeaders() ? {
+      "User-Agent": DEFAULT_HEADERS["User-Agent"],
+      originator: DEFAULT_HEADERS.originator,
+    } : {}),
     Accept: DEFAULT_HEADERS.Accept,
-    ...modelHeaders(provider),
-    ...parseHeaders(provider?.headers),
-    ...parseHeaders(headersText(auth)),
+    ...customHeadersOf(provider, auth),
   };
 }
 
@@ -204,14 +246,28 @@ function applyHeaders(h, extra) {
   return h;
 }
 
-// isURLish says whether a value can be a base URL at all: an http(s) address.
-// The endpoint question is free text, so a key pasted into it — which is what
-// the account manager's first question invites, since it is where the key
-// used to go — lands in the same field as a real address does. Such a value
-// is not an endpoint however it was stored, and building a base out of it
-// sends every request to nothing at all, with no error to show for it.
+// isURLish says whether a value can be a base URL at all: an http(s) address
+// without embedded credentials, query string, or fragment.
 function isURLish(v) {
-  return /^https?:\/\/\S+$/i.test(String(v ?? "").trim());
+  const trimmed = String(v ?? "").trim();
+  if (!trimmed || trimmed.includes("?") || trimmed.includes("#") || /[\s\\\u0000-\u001f\u007f]/.test(trimmed)) {
+    return false;
+  }
+  try {
+    const u = new URL(trimmed);
+    return (u.protocol === "https:" || u.protocol === "http:") && Boolean(u.hostname) && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
+
+function isSafeRequestUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl ?? ""));
+    return (u.protocol === "https:" || u.protocol === "http:") && Boolean(u.hostname) && !u.username && !u.password;
+  } catch {
+    return false;
+  }
 }
 
 // apiBase is the base completions go to. It follows the account's own
@@ -245,6 +301,30 @@ function isGeminiModel(model) {
     return types.some(type => String(type ?? "").trim().toLowerCase() === "gemini");
   }
   return /^gemini(?:[-._/]|$)/i.test(String(model?.id ?? "").trim());
+}
+
+function isAnthropicOnlyModel(model) {
+  const types = model?.supported_endpoint_types;
+  if (Array.isArray(types) && types.length > 0) {
+    const normalized = types.map(type => String(type ?? "").trim().toLowerCase());
+    return normalized.includes("anthropic") && !normalized.includes("openai") && !normalized.includes("gemini");
+  }
+  return /^claude(?:[-._/]|$)/i.test(String(model?.id ?? "").trim());
+}
+
+function isAnthropicMessagesUrl(rawUrl) {
+  try { return new URL(String(rawUrl ?? "")).pathname.endsWith("/messages"); }
+  catch { return false; }
+}
+
+function variantsFromReasoning(model, fallbackVariants) {
+  const options = Array.isArray(model?.reasoning_options) ? model.reasoning_options : [];
+  const effort = options.find(entry => entry?.type === "effort" && Array.isArray(entry.values))?.values;
+  const values = Array.isArray(effort)
+    ? [...new Set(effort.map(v => typeof v === "string" ? v.trim() : "").filter(v => /^[a-z][a-z0-9_-]{0,31}$/.test(v) && v !== "default"))]
+    : [];
+  const selected = values.length ? values : (Array.isArray(fallbackVariants) ? fallbackVariants : []);
+  return selected.length ? Object.fromEntries(selected.map(v => [v, { reasoningEffort: v }])) : undefined;
 }
 
 function toGeminiBase(v1Base) {
@@ -407,8 +487,41 @@ function masked(v) {
   return `${s.slice(0, 4)}…${s.slice(-4)}`;
 }
 
-async function jsonOrText(res) {
-  const text = await res.text();
+async function jsonOrText(res, { maxBytes = 128 * 1024 } = {}) {
+  let text;
+  if (Object.hasOwn(res, "text") || !res.body || typeof res.body.getReader !== "function") {
+    text = await res.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      return /^\s*<(?:!doctype|html)/i.test(text)
+        ? { json: undefined, text: text.slice(0, 256), truncated: true }
+        : { json: undefined, text: "", truncated: true };
+    }
+  } else {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let bytes = 0;
+    text = "";
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) {
+          text += decoder.decode();
+          break;
+        }
+        bytes += value.byteLength;
+        if (bytes > maxBytes) {
+          const preview = text || decoder.decode(value.subarray(0, 256));
+          void reader.cancel().catch(() => {});
+          return /^\s*<(?:!doctype|html)/i.test(preview)
+            ? { json: undefined, text: preview.slice(0, 256), truncated: true }
+            : { json: undefined, text: "", truncated: true };
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+  }
   try {
     return { json: JSON.parse(text), text };
   } catch {
@@ -466,6 +579,7 @@ const callbackUrl = (origin) => `${origin}${GITHUB_CALLBACK_PATH}`;
 async function oauthState(base) {
   try {
     const res = await fetch(`${base}/api/oauth/state?mode=login`, {
+      redirect: "error",
       headers: DEFAULT_HEADERS,
       signal: withTimeout(REQUEST_TIMEOUT),
     });
@@ -474,8 +588,8 @@ async function oauthState(base) {
     if (!res.ok || json?.success !== true || !st) return { ok: false, why: "站点没有下发 OAuth state" };
     const stateCookie = sessionOf(res);
     return { ok: true, state: st, stateCookie };
-  } catch (e) {
-    return { ok: false, why: `拿不到 OAuth state：${e?.message ?? String(e)}` };
+  } catch {
+    return { ok: false, why: "拿不到 OAuth state" };
   }
 }
 
@@ -488,6 +602,7 @@ async function oauthState(base) {
 async function siteAuthConfig(base) {
   try {
     const res = await fetch(`${base}/api/status`, {
+      redirect: "error",
       headers: DEFAULT_HEADERS,
       signal: withTimeout(REQUEST_TIMEOUT),
     });
@@ -502,8 +617,8 @@ async function siteAuthConfig(base) {
       return { ok: false, why: "站点回调地址不受信任" };
     }
     return { ok: true, id, origin: url.origin };
-  } catch (e) {
-    return { ok: false, why: `读不到站点配置：${e?.message ?? String(e)}` };
+  } catch {
+    return { ok: false, why: "读不到站点配置" };
   }
 }
 
@@ -623,6 +738,7 @@ async function keyOf(base, token, id) {
   const pageSize = 10;
   try {
     const res = await fetch(base + "/api/token/?p=1&page_size=" + pageSize, {
+      redirect: "error",
       headers: { ...DEFAULT_HEADERS, Authorization: token, "New-Api-User": id },
       signal: withTimeout(REQUEST_TIMEOUT),
     });
@@ -647,6 +763,7 @@ async function storedKeyOf(base, token, id, keyId) {
   try {
     const url = requested ? `${base}/api/token/${requested}` : `${base}/api/token/?p=1&page_size=${MODEL_KEY_PAGE_SIZE}`;
     const res = await fetch(url, {
+      redirect: "error",
       headers: { ...DEFAULT_HEADERS, Authorization: token, "New-Api-User": id },
       signal: withTimeout(REQUEST_TIMEOUT),
     });
@@ -693,14 +810,20 @@ async function signIn(provider, auth) {
   try {
     res = await fetch(`${siteBase(provider, auth)}/api/user/login`, {
       method: "POST",
+      redirect: "error",
       headers: h,
       body: JSON.stringify({ username: user, password: pass }),
       signal: withTimeout(REQUEST_TIMEOUT),
     });
-  } catch (e) {
-    return { ok: false, why: `unreachable: ${e?.message ?? String(e)}` };
+  } catch {
+    return { ok: false, why: "unreachable" };
   }
-  const { json, text } = await jsonOrText(res);
+  let json, text;
+  try {
+    ({ json, text } = await jsonOrText(res));
+  } catch {
+    return { ok: false, why: "unreachable" };
+  }
   if (!json) {
     if (/^\s*<(?:!doctype|html)/i.test(String(text))) return { ok: false, why: "blocked", blocked: true };
     return { ok: false, why: `HTTP ${res.status}` };
@@ -709,9 +832,9 @@ async function signIn(provider, auth) {
     const msg = String(json.message ?? json.msg ?? "");
     // The site words a wrong password and a banned account the same way, so
     // this is "the site refused these credentials", which is the account's
-    // to fix.
-    if (/密码|password|封禁|banned|错误/i.test(msg)) return { ok: false, why: "bad-password", message: msg };
-    return { ok: false, why: msg || "refused", message: msg };
+    // to fix. Classify internally without echoing site text into public results.
+    if (/密码|password|封禁|banned|错误/i.test(msg)) return { ok: false, why: "bad-password" };
+    return { ok: false, why: "refused" };
   }
   const d = json.data ?? {};
   const quota = quotaNumber(d.quota);
@@ -766,7 +889,7 @@ async function balance(provider, auth) {
   // Report the reason the user can act on: a wrong password outranks a
   // captcha, and a missing password means the token route's failure is the
   // real one.
-  if (viaLogin.why === "bad-password") return { ok: false, why: "expired", expired: true, message: viaLogin.message };
+  if (viaLogin.why === "bad-password") return { ok: false, why: "expired", expired: true };
   if (viaLogin.why !== "no-password") return viaLogin;
   return viaToken;
 }
@@ -776,6 +899,7 @@ async function balanceByToken(provider, auth) {
   if (!userToken(auth) && !parseCookies(cookieText(auth))) return { ok: false, why: "no-token" };
   try {
     const res = await fetch(`${siteBase(provider, auth)}/api/user/self`, {
+      redirect: "error",
       headers: userHeaders(provider, auth),
       signal: withTimeout(REQUEST_TIMEOUT),
     });
@@ -785,7 +909,7 @@ async function balanceByToken(provider, auth) {
     if (json && json.success === false) {
       const msg = String(json.message ?? "");
       if (/access\s*token|token.*(无效|invalid)|未登录/i.test(msg)) return { ok: false, why: "expired", expired: true };
-      return { ok: false, why: msg || "refused" };
+      return { ok: false, why: "refused" };
     }
     if (!res.ok) return { ok: false, why: `HTTP ${res.status}` };
     // The site sits behind a WAF that answers an HTML slider-captcha page
@@ -796,15 +920,15 @@ async function balanceByToken(provider, auth) {
       if (/^\s*<(?:!doctype|html)/i.test(String(text))) {
         return { ok: false, why: "blocked", blocked: true };
       }
-      return { ok: false, why: String(text).slice(0, 80) };
+      return { ok: false, why: "invalid-response" };
     }
     const d = json.data ?? {};
     const quota = quotaNumber(d.quota);
     const used = quotaNumber(d.used_quota);
     if (!Number.isFinite(quota) || !Number.isFinite(used)) return { ok: false, why: "no-quota" };
     return { ok: true, balance: { quota, used, total: quota + used, name: d.username ?? d.display_name ?? "" } };
-  } catch (e) {
-    return { ok: false, why: `unreachable: ${e?.message ?? String(e)}` };
+  } catch {
+    return { ok: false, why: "unreachable" };
   }
 }
 
@@ -830,7 +954,7 @@ async function spendOf(provider, auth) {
   }
   for (const read of reads) {
     try {
-      const res = await fetch(read.url, { headers: read.headers, signal: withTimeout(REQUEST_TIMEOUT) });
+      const res = await fetch(read.url, { redirect: "error", headers: read.headers, signal: withTimeout(REQUEST_TIMEOUT) });
       const { json } = await jsonOrText(res);
       if (!res.ok || !json || json.success === false) continue;
       const value = (json.data ?? json)[read.field];
@@ -1046,7 +1170,7 @@ async function checkinOf(getAuth, provider) {
     if (r.why === "bad-password") {
       return {
         outcome: "ineligible",
-        message: `AgentRouter：站点拒绝了登录，请核对账号里的用户名和密码（站点返回「${r.message ?? r.why}」）`,
+        message: "AgentRouter：站点拒绝了账号密码登录，请在站点页面核对用户名、密码及账号状态",
         signIn: "expired",
       };
     }
@@ -1063,43 +1187,70 @@ async function checkinOf(getAuth, provider) {
 function declaredModels() {
   const out = {};
   for (const [id, name] of Object.entries(DECLARED_MODELS)) {
+    const known = Object.hasOwn(KNOWN_OPENAI_MODELS, id) ? KNOWN_OPENAI_MODELS[id] : null;
+    const variants = known ? variantsFromReasoning({}, known.variants) : undefined;
     out[id] = {
       ...MODEL_SHAPE,
       name,
-      capabilities: { reasoning: true, toolcall: true },
+      ...(known ? { limit: { context: known.context, output: known.output } } : {}),
+      capabilities: known
+        ? {
+          reasoning: true,
+          toolcall: true,
+          attachment: known.attachment,
+          input: { ...known.input },
+          output: { ...TEXT_OUTPUT_MODALITIES },
+        }
+        : { reasoning: true, toolcall: true },
+      ...(variants ? { variants } : {}),
     };
   }
   return out;
 }
 
+function fellBackModels(why) {
+  const models = declaredModels();
+  models[Symbol.for("magpie.fellBack")] = true;
+  if (why) models[Symbol.for("magpie.fellBackWhy")] = why;
+  return models;
+}
+
 // modelsOf asks the vendor for the models this account has. It is the same
 // list every agent sees, and the vendor keeps it current.
-async function modelsOf(provider, { auth } = {}) {
+async function modelsOf(provider, { auth, signal } = {}) {
   // The fallback is this plugin's own list, never the row's: the row may
   // still carry models a cached models.dev catalog gave it, and handing those
   // back would advertise models the site no longer serves.
-  const fallback = declaredModels();
-  if (!auth) return fallback;
+  if (!auth) return fellBackModels("尚未登录 AgentRouter");
   const key = apiKey(auth);
-  if (!key) return fallback;
+  if (!key) return fellBackModels("缺少模型 API Key");
+  if (signal?.aborted) return fellBackModels("模型列表请求已取消");
   try {
     const v1Base = apiBase(provider, auth);
     const v1betaBase = toGeminiBase(v1Base);
+    const timeout = withTimeout(REQUEST_TIMEOUT);
+    const fetchSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
     const res = await fetch(`${v1Base}/models`, {
+      redirect: "error",
       headers: applyHeaders(new Headers(), { ...headersOf(provider, auth), Authorization: `Bearer ${key}` }),
-      signal: withTimeout(REQUEST_TIMEOUT),
+      signal: fetchSignal,
     });
-    const { json } = await jsonOrText(res);
-    if (!res.ok || !Array.isArray(json?.data)) return fallback;
+    const { json } = await jsonOrText(res, { maxBytes: 1024 * 1024 });
+    if (!res.ok) return fellBackModels(`HTTP ${res.status}`);
+    if (!Array.isArray(json?.data)) return fellBackModels("模型列表格式无效");
     const out = {};
     for (const m of json.data) {
       if (!m?.id) continue;
       const name = m.name ?? m.display_name;
       const endpoints = m.supported_endpoint_types?.length ? { endpoints: m.supported_endpoint_types } : {};
-      const limitOf = (defaults) => ({
-        context: positiveNumber(m.context_length) ?? positiveNumber(m.context_window) ?? defaults.context,
-        output: positiveNumber(m.max_output_tokens) ?? positiveNumber(m.max_tokens) ?? defaults.output,
-      });
+      const limitOf = (defaults) => {
+        const input = positiveNumber(m.max_input_tokens);
+        return {
+          context: positiveNumber(m.context_length) ?? positiveNumber(m.context_window) ?? defaults.context,
+          output: positiveNumber(m.max_output_tokens) ?? positiveNumber(m.max_tokens) ?? defaults.output,
+          ...(input !== undefined ? { input } : {}),
+        };
+      };
       if (isGeminiModel(m)) {
         const spec = Object.hasOwn(GEMINI_MODEL_DEFAULTS, m.id) ? GEMINI_MODEL_DEFAULTS[m.id] : GEMINI_FALLBACK_DEFAULTS;
         out[m.id] = {
@@ -1122,23 +1273,56 @@ async function modelsOf(provider, { auth } = {}) {
         };
         continue;
       }
+      if (isAnthropicOnlyModel(m)) {
+        const variants = variantsFromReasoning(m, ANTHROPIC_FALLBACK_DEFAULTS.variants);
+        out[m.id] = {
+          id: m.id,
+          name: name ?? m.id,
+          api: { id: m.id, url: v1Base, npm: ANTHROPIC_NPM },
+          limit: limitOf(ANTHROPIC_FALLBACK_DEFAULTS),
+          capabilities: {
+            temperature: true,
+            reasoning: true,
+            attachment: true,
+            toolcall: true,
+            input: { ...ANTHROPIC_INPUT_MODALITIES },
+            output: { ...TEXT_OUTPUT_MODALITIES },
+          },
+          ...(variants ? { variants } : {}),
+          tool_call: true,
+          reasoning: true,
+          ...endpoints,
+        };
+        continue;
+      }
+      const known = Object.hasOwn(KNOWN_OPENAI_MODELS, m.id) ? KNOWN_OPENAI_MODELS[m.id] : null;
+      const variants = variantsFromReasoning(m, known?.variants);
       out[m.id] = {
         ...MODEL_SHAPE,
-        name: name ?? m.id,
-        limit: limitOf(MODEL_SHAPE.limit),
-        capabilities: {
-          reasoning: true,
-          toolcall: true,
-        },
+        name: name ?? known?.name ?? m.id,
+        limit: limitOf(known ?? MODEL_SHAPE.limit),
+        capabilities: known
+          ? {
+            reasoning: true,
+            toolcall: true,
+            attachment: known.attachment,
+            input: { ...known.input },
+            output: { ...TEXT_OUTPUT_MODALITIES },
+          }
+          : {
+            reasoning: true,
+            toolcall: true,
+          },
+        ...(variants ? { variants } : {}),
         ...endpoints,
         // The vendor says "openai" for what is its Responses API; the gateway
         // reads that as the protocol the model speaks.
         responses: true,
       };
     }
-    return Object.keys(out).length ? out : fallback;
+    return Object.keys(out).length ? out : fellBackModels("模型列表为空");
   } catch {
-    return fallback;
+    return fellBackModels("无法读取模型列表");
   }
 }
 
@@ -1177,6 +1361,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
 
     auth: {
       provider: PROVIDER,
+      website: ENDPOINT,
 
       // Both credentials, because the vendor splits them: the key makes the
       // requests, and the site account signs in to claim the day and read the
@@ -1330,12 +1515,32 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
               } }, { status: 400 });
             }
             const { target, isGemini } = resolveGeminiTarget(input, init);
+            const targetUrl = target instanceof Request ? target.url : target instanceof URL ? target.href : String(target ?? "");
+            if (!isSafeRequestUrl(targetUrl)) {
+              return Response.json({ error: {
+                type: "invalid_request_error",
+                code: "agentrouter_invalid_request_url",
+                message: "请求地址不是有效的 HTTP(S) URL，或包含嵌入凭据；未发送请求。",
+              } }, { status: 400 });
+            }
             const h = new Headers(input instanceof Request ? input.headers : undefined);
             new Headers(init.headers ?? {}).forEach((v, k) => h.set(k, v));
-            applyHeaders(h, headersOf(provider, auth));
+            const incomingUA = h.get("user-agent") ?? "";
+            const custom = customHeadersOf(provider, auth);
+            const hasCustomUA = Object.keys(custom).some(name => name.toLowerCase() === "user-agent");
+            const hasCustomOriginator = Object.keys(custom).some(name => name.toLowerCase() === "originator");
+            const extra = headersOf(provider, auth);
+            if (codexHeaders() && ALLOWED_CLIENT_UA.test(incomingUA)) {
+              if (!hasCustomUA) delete extra["User-Agent"];
+              if ((CLAUDE_CLIENT_UA.test(incomingUA) || h.has("originator")) && !hasCustomOriginator) {
+                delete extra.originator;
+              }
+            }
+            applyHeaders(h, extra);
             if (key) {
               h.set("Authorization", `Bearer ${key}`);
               if (isGemini) h.set("x-goog-api-key", key);
+              if (isAnthropicMessagesUrl(targetUrl)) h.set("x-api-key", key);
             }
             const requestInit = { ...init, headers: h };
             let prepared;
@@ -1426,7 +1631,9 @@ export const _internal = {
   apiBase,
   toGeminiBase,
   isGeminiModel,
+  isAnthropicOnlyModel,
   inspectGeminiUrl,
+  isSafeRequestUrl,
   siteBase,
   userHeaders,
   masked,

@@ -30,6 +30,15 @@ function hasInlineContent(item) {
     case "function_call_output":
       return typeof item.call_id === "string" && item.call_id.length > 0 &&
         (typeof item.output === "string" || Array.isArray(item.output));
+    case "custom_tool_call":
+      return typeof item.call_id === "string" && item.call_id.length > 0 &&
+        typeof item.name === "string" && item.name.length > 0 && typeof item.input === "string";
+    case "custom_tool_call_output":
+      return typeof item.call_id === "string" && item.call_id.length > 0 &&
+        (typeof item.output === "string" || Array.isArray(item.output));
+    case "additional_tools":
+      return Array.isArray(item.tools) && item.tools.every(tool =>
+        tool !== null && typeof tool === "object" && !Array.isArray(tool));
     // Reasoning IDs are required by the published input schema; encrypted
     // state has no cross-resource portability guarantee. Preserve it intact.
     case "reasoning":
@@ -39,7 +48,67 @@ function hasInlineContent(item) {
   }
 }
 
+function isServerReference(item) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  return item.type === "item_reference" ||
+    (Object.hasOwn(item, "id") && Object.keys(item).every(key => key === "id"));
+}
+
 const MAX_BODY = 4 * 1024 * 1024;
+const RESPONSES_PATH = /\/responses(?:\/(?:compact|input_tokens))?$/;
+
+function pruneSchemaRequired(schema, depth = 0) {
+  if (depth > 16 || !schema || typeof schema !== "object" || Array.isArray(schema)) return false;
+  const properties = schema.properties !== null && typeof schema.properties === "object" && !Array.isArray(schema.properties)
+    ? schema.properties
+    : undefined;
+  const declared = properties ? new Set(Object.keys(properties)) : undefined;
+  let changed = false;
+  if (Array.isArray(schema.required) && declared !== undefined) {
+    const valid = schema.required.filter(name => typeof name === "string" && declared.has(name));
+    if (valid.length !== schema.required.length) {
+      schema.required = valid;
+      changed = true;
+    }
+    if (schema.required.length === 0) {
+      delete schema.required;
+      changed = true;
+    }
+  }
+  if (properties) {
+    for (const value of Object.values(properties)) {
+      if (pruneSchemaRequired(value, depth + 1)) changed = true;
+    }
+  }
+  if (schema.items) {
+    const items = Array.isArray(schema.items) ? schema.items : [schema.items];
+    for (const item of items) {
+      if (pruneSchemaRequired(item, depth + 1)) changed = true;
+    }
+  }
+  for (const key of ["anyOf", "oneOf", "allOf"]) {
+    if (Array.isArray(schema[key])) {
+      for (const branch of schema[key]) {
+        if (pruneSchemaRequired(branch, depth + 1)) changed = true;
+      }
+    }
+  }
+  if (schema.additionalProperties && typeof schema.additionalProperties === "object" && !Array.isArray(schema.additionalProperties)) {
+    if (pruneSchemaRequired(schema.additionalProperties, depth + 1)) changed = true;
+  }
+  return changed;
+}
+
+export function patchToolSchemas(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.tools)) return false;
+  let changed = false;
+  for (const tool of body.tools) {
+    if (!tool || typeof tool !== "object" || tool.strict === true) continue;
+    const target = tool.function !== null && typeof tool.function === "object" ? tool.function : tool;
+    if (pruneSchemaRequired(target.parameters)) changed = true;
+  }
+  return changed;
+}
 
 export async function prepareResponsesRequest(input, init = {}) {
   return prepareRequest(input, init);
@@ -50,7 +119,7 @@ export async function prepareRequest(input, init = {}, { portableResponses = tru
   const request = input instanceof Request ? input : null;
   let pathname;
   try { pathname = new URL(request ? request.url : input).pathname; } catch { return init; }
-  if (!pathname.endsWith("/responses") || (init.method ?? request?.method ?? "GET").toUpperCase() !== "POST") return init;
+  if (!RESPONSES_PATH.test(pathname) || (init.method ?? request?.method ?? "GET").toUpperCase() !== "POST") return init;
   const headers = new Headers(request?.headers);
   new Headers(init.headers ?? {}).forEach((v, k) => headers.set(k, v));
   if (headers.has("content-encoding") && headers.get("content-encoding").toLowerCase() !== "identity") return init;
@@ -69,8 +138,9 @@ export async function prepareRequest(input, init = {}, { portableResponses = tru
   const filtered = redactResponsesBody(body, textFilter);
   body = filtered.body;
   const replayed = portableResponses && replayInline(body);
-  if (!repaired.changed && !filtered.replacements && !replayed) return init;
-  if (repaired.changed || replayed) body.store = false;
+  const toolsPatched = portableResponses && patchToolSchemas(body);
+  if (!repaired.changed && !filtered.replacements && !replayed && !toolsPatched) return init;
+  if ((repaired.changed || replayed) && pathname.endsWith("/responses")) body.store = false;
   for (const name of ["content-length", "content-md5", "digest", "content-digest"]) headers.delete(name);
   return { ...init, body: JSON.stringify(body), headers };
 }
@@ -79,7 +149,7 @@ function replayInline(body) {
   // Pointers carry context we cannot retrieve. Filtering visible prose must not
   // silently discard that context or turn a continuation into a new conversation.
   if (!Array.isArray(body.input) || body.previous_response_id || body.conversation ||
-      body.input.some(item => item?.type === "item_reference")) return false;
+      body.input.some(isServerReference)) return false;
   let changed = false;
   for (const item of body.input) {
     if (!hasInlineContent(item) || !Object.hasOwn(item, "id")) continue;

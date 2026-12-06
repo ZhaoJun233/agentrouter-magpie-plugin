@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import plugin from "./index.mjs";
+import { prepareRequest, prepareResponsesRequest, patchToolSchemas } from "./request.mjs";
 
 const url = "https://agentrouter.org/v1/responses";
 const history = () => ({ model: "model", store: true, stream: true, input: [
@@ -49,14 +50,82 @@ test("provider switch restores exact original body forwarding", async t => {
   const body = JSON.stringify(history(), null, 2);
   const seen = await capture(t, url, { method: "POST", body }, false); assert.equal(seen.init.body, body);
 });
-for (const state of [{ previous_response_id: "resp_remote" }, { conversation: "conv_remote" }, { input: [{ type: "item_reference", id: "msg_remote" }] }]) {
-  test("server-only context is never silently discarded: " + Object.keys(state)[0], async t => {
+for (const state of [
+  { previous_response_id: "resp_remote" },
+  { conversation: "conv_remote" },
+  { input: [{ type: "item_reference", id: "msg_remote" }] },
+  { input: [{ id: "msg_typeless_remote" }] },
+]) {
+  test("server-only context is never silently discarded: " + (state.input?.[0]?.type || (state.input ? "typeless_id_ref" : Object.keys(state)[0])), async t => {
     const body = JSON.stringify({ ...history(), ...state }); const seen = await capture(t, url, { method: "POST", body });
     assert.equal(seen.init.body, body);
   });
 }
-for (const path of ["/v1/chat/completions", "/v1/responses/compact"]) test("other endpoints stay byte-identical: " + path, async t => {
+for (const path of ["/v1/chat/completions", "/v1/embeddings"]) test("other endpoints stay byte-identical: " + path, async t => {
   const body = JSON.stringify(history()); const seen = await capture(t, "https://agentrouter.org" + path, { method: "POST", body }); assert.equal(seen.init.body, body);
+});
+test("responses subpaths /compact and /input_tokens inline IDs without adding store:false", async () => {
+  for (const subpath of ["/v1/responses/compact", "/v1/responses/input_tokens"]) {
+    const init = { method: "POST", body: JSON.stringify(history()) };
+    const result = await prepareRequest("https://agentrouter.org" + subpath, init, { portableResponses: true });
+    const parsed = JSON.parse(result.body);
+    assert.equal(parsed.store, true);
+    assert.equal(parsed.input[1].id, undefined);
+    assert.equal(parsed.input[3].id, undefined);
+    assert.equal(parsed.input[4].id, undefined);
+  }
+});
+test("replayInline strips IDs on custom_tool_call, custom_tool_call_output, and additional_tools", async () => {
+  const before = {
+    store: true,
+    input: [
+      { type: "additional_tools", id: "at_1", tools: [{ type: "function", name: "extra" }] },
+      { type: "custom_tool_call", id: "ctc_1", call_id: "call_c1", name: "exec", input: "echo hi" },
+      { type: "custom_tool_call_output", id: "ctco_1", call_id: "call_c1", output: "hi" },
+    ],
+  };
+  const result = JSON.parse((await prepareResponsesRequest(url, { method: "POST", body: JSON.stringify(before) })).body);
+  assert.equal(result.store, false);
+  for (const item of result.input) assert.equal(item.id, undefined);
+  assert.deepEqual(result.input[0].tools, before.input[0].tools);
+  assert.equal(result.input[1].input, "echo hi");
+  assert.equal(result.input[2].output, "hi");
+});
+test("patchToolSchemas prunes dangling required fields on non-strict tools without flipping store", async () => {
+  const payload = {
+    input: "hello",
+    tools: [
+      {
+        type: "function",
+        name: "nested",
+        parameters: {
+          type: "object",
+          properties: {
+            ok: { type: "string" },
+            child: { type: "object", properties: { leaf: { type: "string" } }, required: ["missing_leaf"] },
+          },
+          required: ["ok", "missing_top"],
+        },
+      },
+      {
+        type: "function",
+        strict: true,
+        function: { name: "strict_tool", parameters: { type: "object", properties: {}, required: ["keep_strict"] } },
+      },
+    ],
+  };
+  const direct = structuredClone(payload);
+  assert.equal(patchToolSchemas(direct), true);
+  assert.deepEqual(direct.tools[0].parameters.required, ["ok"]);
+  assert.equal(direct.tools[0].parameters.properties.child.required, undefined);
+  assert.deepEqual(direct.tools[1].function.parameters.required, ["keep_strict"]);
+
+  const viaPrepare = await prepareRequest(url, { method: "POST", body: JSON.stringify(payload) }, { portableResponses: true });
+  const parsed = JSON.parse(viaPrepare.body);
+  assert.equal(parsed.store, undefined);
+  assert.deepEqual(parsed.tools[0].parameters.required, ["ok"]);
+  const offInit = { method: "POST", body: JSON.stringify(payload) };
+  assert.equal(await prepareRequest(url, offInit, { portableResponses: false }), offInit);
 });
 test("unknown and non-self-contained items retain every field", async t => {
   const before = { store: false, input: [ { type: "reasoning", id: "rs_reference", summary: [] }, { type: "future_item", id: "future_1", payload: "opaque" }, { type: "function_call", id: "fc_reference" }, { type: "compaction", id: "cmp_1", encrypted_content: "opaque" } ] };

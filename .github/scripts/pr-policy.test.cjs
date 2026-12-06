@@ -18,6 +18,19 @@ test('comments and empty placeholders are not evidence', () => {
   const pr = { ...good, body: 'Refs #2\n## 改动说明\n<!-- fake evidence -->\n## 验证证据\nTODO\n## 风险与兼容性\nN/A\n' };
   assert.equal(assessPullRequest(pr, []).errors.length, 4);
 });
+test('nested, obfuscated, and unclosed HTML comments cannot smuggle evidence', () => {
+  const smuggled = {
+    ...good,
+    body: [
+      'Refs #2',
+      '## 改动说明\n<!<!-- inner -->-- fake evidence -->',
+      '## 验证证据\n<!<!---->--!> <!----!>',
+      '## 风险与兼容性\n<!-- unclosed fake',
+      '- [x] 我确认未提交真实凭据、Cookie、Token 或用户对话。',
+    ].join('\n'),
+  };
+  assert.equal(assessPullRequest(smuggled, []).errors.length, 4);
+});
 test('checked declaration alone is not risk evidence', () => {
   assert.equal(assessPullRequest({ ...good, body: good.body.replace('没有新增网络调用；保持 opaque state。', '') }, []).errors.length, 1);
 });

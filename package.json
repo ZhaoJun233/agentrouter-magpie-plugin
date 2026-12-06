@@ -1,6 +1,6 @@
 {
   "name": "opencode-agentrouter-auth",
-  "version": "0.1.14",
+  "version": "0.1.15-dev.1",
   "description": "适用于 magpie 和 OpenCode 的 AgentRouter 插件：国际/国内站选择、API Key/GitHub/系统访问令牌登录、自定义请求头、余额与签到、实际模型校验、上游 Gemini Native 自动适配、文字替换、历史内联及可选的 Codex 会话资源清理",
   "type": "module",
   "main": "./index.mjs",
@@ -47,6 +47,12 @@
     "url": "git+https://github.com/ZhaoJun233/agentrouter-magpie-plugin.git"
   },
   "magpie": {
+    "name": "AgentRouter",
+    "icon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23f97316'/%3E%3Cstop offset='100%25' stop-color='%23d97706'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' font-family='system-ui,sans-serif' font-size='26' font-weight='700' text-anchor='middle' fill='%23fff'%3EAR%3C/text%3E%3C/svg%3E",
+    "summary": {
+      "en": "AgentRouter provider for Magpie: org/air sites, API Key/GitHub/access-token sign-in, live models with Gemini Native & Anthropic support, balance/check-in, and actual-model verification.",
+      "zh": "Magpie 的 AgentRouter 供应商插件：国际/国内站、API Key/GitHub/访问令牌登录、Gemini Native 与多协议模型适配、余额与签到、实际模型校验及 Responses 历史内联。"
+    },
     "panels": [
       {
         "slot": "provider",

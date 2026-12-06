@@ -93,14 +93,30 @@ async function homePath(home, create = false) {
 }
 
 async function readLocal(file, optional = false) {
-  let info;
-  try { info = await fs.lstat(file); }
-  catch (error) { if (optional && error.code === "ENOENT") return undefined; throw error; }
-  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) fail("UNSAFE_FILE");
-  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+  let handle;
+  try {
+    handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+  } catch (error) {
+    if (error.code === "ELOOP" || error.code === "EISDIR") fail("UNSAFE_FILE");
+    if (optional && error.code === "ENOENT") {
+      if (!constants.O_NOFOLLOW) {
+        try { await fs.lstat(file); fail("UNSAFE_FILE"); }
+        catch (statError) { if (statError.code !== "ENOENT") throw statError; }
+      }
+      return undefined;
+    }
+    throw error;
+  }
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > 128 * 1024) fail("INVALID_FILE");
+    if (!stat.isFile() || stat.nlink !== 1) fail("UNSAFE_FILE");
+    if (stat.size > 128 * 1024) fail("INVALID_FILE");
+    if (!constants.O_NOFOLLOW) {
+      const link = await fs.lstat(file);
+      if (link.isSymbolicLink() || !link.isFile() || link.dev !== stat.dev || link.ino !== stat.ino) {
+        fail("UNSAFE_FILE");
+      }
+    }
     return await handle.readFile("utf8");
   } finally { await handle.close(); }
 }

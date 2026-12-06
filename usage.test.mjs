@@ -62,10 +62,12 @@ test('The Codex headers are sent unless the provider switch is turned off', asyn
   const withSwitch = (on) => AgentRouterAuthPlugin({ magpie: { option: () => on } });
   try {
     assert.equal(_internal.headersOf({}, {})['User-Agent'], 'codex_cli_rs/0.101.0');
+    assert.equal(_internal.headersOf({}, {}).originator, 'codex_cli_rs');
 
     await withSwitch(false);
     const off = _internal.headersOf({}, {});
     assert.equal(off['User-Agent'], undefined);
+    assert.equal(off.originator, undefined);
     assert.equal(off.Accept, 'application/json');
     assert.equal(
       _internal.headersOf({}, { metadata: { headers: 'User-Agent: mine' } })['User-Agent'],
@@ -74,6 +76,7 @@ test('The Codex headers are sent unless the provider switch is turned off', asyn
 
     await withSwitch(true);
     assert.equal(_internal.headersOf({}, {})['User-Agent'], 'codex_cli_rs/0.101.0');
+    assert.equal(_internal.headersOf({}, {}).originator, 'codex_cli_rs');
 
     // A host from before the switch hands over no reader at all.
     await AgentRouterAuthPlugin();
@@ -83,27 +86,66 @@ test('The Codex headers are sent unless the provider switch is turned off', asyn
   }
 });
 
+test('Allowed incoming Codex and Claude UAs are preserved without clobbering Claude originator', async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const sent = [];
+  globalThis.fetch = async (_url, init) => { sent.push(new Headers(init.headers)); return Response.json({ output: [] }); };
+  const p = await AgentRouterAuthPlugin({ magpie: { option: () => true } });
+  const loader = await p.auth.loader(async () => ({ key: 'sk-example' }), {});
+
+  await loader.fetch('https://agentrouter.org/v1/responses', {
+    method: 'POST', headers: { 'user-agent': 'codex_cli_rs/0.167.0' }, body: '{}',
+  });
+  assert.equal(sent[0].get('user-agent'), 'codex_cli_rs/0.167.0');
+  assert.equal(sent[0].get('originator'), 'codex_cli_rs');
+
+  await loader.fetch('https://agentrouter.org/v1/messages', {
+    method: 'POST', headers: { 'user-agent': 'claude-cli/2.1.0' }, body: '{}',
+  });
+  assert.equal(sent[1].get('user-agent'), 'claude-cli/2.1.0');
+  assert.equal(sent[1].has('originator'), false);
+  assert.equal(sent[1].get('x-api-key'), 'sk-example');
+});
+
 test('A retired model is never advertised back, whichever path lists it', async () => {
   // magpie's cached models.dev entry for this vendor still names models the
   // site has retired. The plugin's own list is what it answers with when the
   // vendor's list cannot be read, so those names cannot come back through it.
-  const retired = ['claude-opus-5', 'claude-opus-4-8', 'deepseek-v4-flash', 'glm-5.3'];
+  const retired = ['claude-opus-5', 'claude-opus-4-8', 'deepseek-v4-flash', 'glm-5.3', 'gpt-5.6-sol', 'gpt-6-astra', 'gpt-6.1-sol'];
   const declared = Object.keys(_internal.declaredModels());
-  assert.deepEqual(declared, ['gpt-5.6-sol', 'gpt-6-astra', 'gpt-6.1-sol']);
+  assert.deepEqual(declared, ['gpt-6.2-sol', 'gpt-6.2-astra']);
   for (const id of retired) assert.ok(!declared.includes(id), `${id} must not be declared`);
 
   // No account yet: the vendor's list cannot be asked, and the row keeps the
-  // plugin's list rather than the row's.
-  const row = { models: { 'claude-opus-5': { name: 'x' }, 'gpt-6-astra': { name: 'y' } } };
+  // plugin's list rather than the row's, marked with magpie.fellBack.
+  const row = { models: { 'claude-opus-5': { name: 'x' }, 'gpt-6.2-astra': { name: 'y' } } };
   const listed = await plugin.provider.models(row);
+  assert.equal(listed[Symbol.for('magpie.fellBack')], true);
+  assert.ok(typeof listed[Symbol.for('magpie.fellBackWhy')] === 'string' && listed[Symbol.for('magpie.fellBackWhy')].length > 0);
   for (const id of retired) assert.ok(!(id in listed), `${id} must not be listed`);
 
-  // The vendor refuses the list: same answer, not the row's.
+  // The vendor refuses the list: same answer with fellBack symbol, not the row's.
   const original = globalThis.fetch;
   globalThis.fetch = async () => new Response('nope', { status: 500 });
   try {
     const fell = await plugin.provider.models(row, { auth: { key: 'sk-example' } });
     assert.deepEqual(Object.keys(fell), declared);
+    assert.equal(fell[Symbol.for('magpie.fellBack')], true);
+    assert.match(fell[Symbol.for('magpie.fellBackWhy')], /500/);
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  // Successful live response never sets magpie.fellBack, and respects an aborted host signal.
+  globalThis.fetch = async () => Response.json({ data: [{ id: 'gpt-6.2-sol' }] });
+  try {
+    const live = await plugin.provider.models(row, { auth: { key: 'sk-example' } });
+    assert.equal(live[Symbol.for('magpie.fellBack')], undefined);
+    const controller = new AbortController();
+    controller.abort('stop');
+    const aborted = await plugin.provider.models(row, { auth: { key: 'sk-example' }, signal: controller.signal });
+    assert.equal(aborted[Symbol.for('magpie.fellBack')], true);
   } finally {
     globalThis.fetch = original;
   }

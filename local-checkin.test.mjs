@@ -354,3 +354,9 @@ for (const name of ["config.json", "github-cookie.txt"]) {
     assert.equal(await readFile(target, "utf8"), original);
   });
 }
+
+test("oversized local files over 128 KiB fail closed with INVALID_FILE", async t => {
+  const {home} = await fixture(t);
+  await writeFile(join(home, "github-cookie.txt"), "x".repeat(128 * 1024 + 1));
+  await assert.rejects(() => runOnce(home, {now: () => NOW}), error => error.code === "INVALID_FILE");
+});

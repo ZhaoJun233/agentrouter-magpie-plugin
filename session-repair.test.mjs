@@ -335,7 +335,7 @@ test("resource rejection after cleanup still produces just one upstream request"
   assert.equal((await response.json()).error.type, "agent_router_resource_mismatch");
 });
 
-for (const path of ["/v1/responses/compact", "/v1/chat/completions", "/v1/models"]) {
+for (const path of ["/v1/embeddings", "/v1/chat/completions", "/v1/models"]) {
   test("cleanup does not change other endpoints: " + path, async () => {
     const init = { method: "POST", body: JSON.stringify(history()) };
     assert.equal(await prepareRequest("https://agentrouter.org" + path, init, repairOptions), init);

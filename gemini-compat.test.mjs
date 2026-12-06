@@ -9,6 +9,7 @@ const SYNTHETIC_MODELS = [
   { id: "gemini-4-carbon", object: "model", owned_by: "custom", supported_endpoint_types: ["gemini", "openai"] },
   { id: "gpt-6.2-sol", object: "model", owned_by: "custom", supported_endpoint_types: ["openai"] },
   { id: "deepseek-v4.1-flash", object: "model", owned_by: "custom", supported_endpoint_types: ["openai", "anthropic"] },
+  { id: "claude-opus-5", object: "model", owned_by: "custom", supported_endpoint_types: ["anthropic"] },
 ];
 
 test("modelsOf maps Gemini models to @ai-sdk/google v1beta with 1M context, vision, and variants while keeping non-Gemini Responses", async t => {
@@ -51,6 +52,11 @@ test("modelsOf maps Gemini models to @ai-sdk/google v1beta with 1M context, visi
   const deepseek = orgModels["deepseek-v4.1-flash"];
   assert.equal(deepseek.responses, true);
   assert.equal(deepseek.api, undefined);
+
+  const claude = orgModels["claude-opus-5"];
+  assert.deepEqual(claude.api, { id: "claude-opus-5", url: "https://agentrouter.org/v1", npm: "@ai-sdk/anthropic" });
+  assert.equal(claude.responses, undefined);
+  assert.equal(claude.capabilities.input.pdf, true);
 
   const airModels = await p.provider.models({}, {
     auth: { key: "sk-synthetic-model-key", metadata: { site: "air", apiBase: "https://ps.air-outer.com/v1" } },
@@ -113,6 +119,8 @@ test("modelsOf handles zero/boolean limits, prototype-key IDs, slash model IDs, 
     data: [
       { id: "gemini-4-neon", context_length: 0, context_window: 2000000, max_output_tokens: 0, max_tokens: 16384, supported_endpoint_types: ["gemini"] },
       { id: "gpt-6.2-sol", context_length: true, context_window: -10, max_output_tokens: "0", max_tokens: 32000, supported_endpoint_types: ["openai"] },
+      { id: "custom-openai-model", supported_endpoint_types: ["openai"] },
+      { id: "claude-opus-5", supported_endpoint_types: ["anthropic"] },
       { id: "constructor", supported_endpoint_types: ["gemini"] },
       { id: "google/gemini-2.5-pro", supported_endpoint_types: ["gemini"] },
     ],
@@ -125,8 +133,19 @@ test("modelsOf handles zero/boolean limits, prototype-key IDs, slash model IDs, 
 
   assert.deepEqual(listed["gemini-4-neon"].limit, { context: 2000000, output: 16384 });
   assert.equal(listed["gemini-4-neon"].api.url, "https://ps.air-outer.com/v1beta");
-  assert.deepEqual(listed["gpt-6.2-sol"].limit, { context: 300000, output: 32000 });
-  assert.deepEqual(listed["gpt-6.2-sol"].capabilities, { reasoning: true, toolcall: true });
+  assert.deepEqual(listed["gpt-6.2-sol"].limit, { context: 1050000, output: 32000 });
+  assert.equal(listed["gpt-6.2-sol"].capabilities.reasoning, true);
+  assert.equal(listed["gpt-6.2-sol"].capabilities.toolcall, true);
+  assert.equal(listed["gpt-6.2-sol"].capabilities.attachment, true);
+  assert.equal(listed["gpt-6.2-sol"].capabilities.input.image, true);
+  assert.deepEqual(Object.keys(listed["gpt-6.2-sol"].variants), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(listed["custom-openai-model"].limit, { context: 300000, output: 128000 });
+  assert.deepEqual(listed["custom-openai-model"].capabilities, { reasoning: true, toolcall: true });
+
+  // Anthropic-only model uses @ai-sdk/anthropic
+  assert.equal(listed["claude-opus-5"].api.npm, "@ai-sdk/anthropic");
+  assert.equal(listed["claude-opus-5"].responses, undefined);
+  assert.equal(listed["claude-opus-5"].capabilities.input.pdf, true);
 
   // Prototype-key model ID does not crash modelsOf and uses safe fallback defaults
   assert.equal(listed.constructor.api.npm, "@ai-sdk/google");
@@ -137,9 +156,12 @@ test("modelsOf handles zero/boolean limits, prototype-key IDs, slash model IDs, 
   assert.equal(listed["google/gemini-2.5-pro"].api.npm, "@ai-sdk/google");
   assert.equal(listed["google/gemini-2.5-pro"].api.url, "https://ps.air-outer.com/v1beta");
 
-  // Fallback declaredModels carry capabilities for plugin-host
+  // Fallback declaredModels carry enriched capabilities for plugin-host
   const declared = _internal.declaredModels();
-  assert.deepEqual(declared["gpt-5.6-sol"].capabilities, { reasoning: true, toolcall: true });
+  assert.deepEqual(declared["gpt-6.2-sol"].limit, { context: 1050000, output: 128000 });
+  assert.equal(declared["gpt-6.2-sol"].capabilities.input.image, true);
+  assert.equal(_internal.isAnthropicOnlyModel({ id: "claude-opus-5", supported_endpoint_types: ["anthropic"] }), true);
+  assert.equal(_internal.isAnthropicOnlyModel({ id: "deepseek-v4", supported_endpoint_types: ["openai", "anthropic"] }), false);
 });
 
 test("loader.fetch rewrites /v1 Gemini paths to /v1beta across input forms and preserves non-Gemini routes", async t => {

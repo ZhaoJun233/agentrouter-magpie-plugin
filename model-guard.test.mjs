@@ -1001,9 +1001,14 @@ test("modelMismatchNotifications logs toast/app.log, sets bounded magpie tags, a
   assert.equal(mutedCalls, 0);
 });
 
-test("package manifest ships model-notice.mjs and defaults for allowModelSuffixes and modelMismatchNotifications", async () => {
+test("package manifest ships model-notice.mjs, Magpie market metadata, and option defaults", async () => {
   const pkg = JSON.parse(await readFile(new URL("package.json", import.meta.url), "utf8"));
   assert.ok(pkg.files.includes("model-notice.mjs"));
+  assert.equal(pkg.magpie.name, "AgentRouter");
+  assert.match(pkg.magpie.icon, /^data:image\/svg\+xml,/i);
+  assert.ok(pkg.magpie.icon.length < 1024);
+  assert.ok(typeof pkg.magpie.summary.en === "string" && pkg.magpie.summary.en.length > 0);
+  assert.ok(typeof pkg.magpie.summary.zh === "string" && pkg.magpie.summary.zh.length > 0);
   assert.equal(pkg.magpie.options.allowModelSuffixes, false);
   assert.equal(pkg.magpie.options.modelMismatchNotifications, true);
 });
