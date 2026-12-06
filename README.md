@@ -8,10 +8,16 @@
 - [安全政策](<SECURITY.md>)：敏感信息处理与私密漏洞报告。
 
 - [优化设计与升级指南](<docs/OPTIMIZATION.md>)：问题背景、与参考项目的取舍、兼容边界、升级/回滚与本地验证。
-- [更新日志](<CHANGELOG.md>)：0.1.14 允许同模型不同后缀与错配提醒、0.1.13 实际模型校验与尝试次数设置、0.1.12 登录占位 0/0 余额防覆写修复及更早历史版本的完整记录。
+- [更新日志](<CHANGELOG.md>)：0.1.15 安全边界加固与 Magpie 协议/模型/Responses 升级、0.1.14 允许同模型不同后缀与错配提醒、0.1.13 实际模型校验与尝试次数设置及更早历史版本的完整记录。
 - [本地签到说明](<LOCAL-CHECKIN.md>)：独立签到工具的使用与安全边界。
 
 > 仓库源码更新不等于 npm 发布或你的网关已升级。请按升级指南自行验证；不要把真实 Cookie、访问令牌、私有词表或抓包提交到仓库。
+
+### 0.1.15：安全边界加固与 Magpie 协议/模型/Responses 升级
+
+- **控制面与本地文件安全加固**：修复 PR 策略循环剥离嵌套/未闭合 HTML 注释、本地签到文件先打开描述符再校验消除 TOCTOU 竞态、控制面与模型清单请求显式设置 `redirect: "error"` 并收敛敏感错误回显、实现 `jsonOrText` 有界读取（默认 128 KiB / 模型列表 1 MiB，保留大体积 HTML WAF 识别），并在注入密钥前校验请求地址合法性及过滤保留传输头（[index.mjs](<index.mjs>)、[local-checkin.mjs](<local-checkin.mjs>)、[pr-policy.cjs](<.github/scripts/pr-policy.cjs>)）。
+- **Magpie 元数据、缓存保护与多协议支持**：补齐 `magpie.{name,icon,summary}` 与 `auth.website`；`modelsOf` 降级时附加 `Symbol.for("magpie.fellBack")` 避免覆写宿主缓存并响应宿主 `signal`；默认声明模型更新为 `gpt-6.2-sol` / `gpt-6.2-astra`（内置 1.05M 上下文、视觉输入与思考强度 `variants`），新增纯 Anthropic 模型识别（`@ai-sdk/anthropic` + `/messages` 注入 `x-api-key`），以及补充 `originator: "codex_cli_rs"` 并保留合法 `codex_cli_rs/*`、`claude-cli/*`、`claude-code/*` 来路 UA。
+- **Responses 压缩/计数路径与工具 Schema 清理**：[request.mjs](<request.mjs>) 新增支持 `/responses/compact` 与 `/responses/input_tokens`（不注入 `store: false`）、保护无 `type` 纯 `{ id }` 引用、支持 `custom_tool_call` / `custom_tool_call_output` / `additional_tools` 内联，并随 `portableResponses` 清理非 `strict` 工具 `parameters.required` 中的悬空字段与空 `required: []`。
 
 ### 0.1.14：允许同模型不同后缀与错配提醒
 
@@ -41,12 +47,7 @@
 
 该功能为既有“不新增自动重试”边界确立了明确的模型错配例外，不会将普通限流、业务错误或网络失败变成新的重试入口。
 
-### 0.1.12：修复登录占位 0/0 余额误覆写（Issue #21）
-
-- **识别登录占位零值**：当 `/api/user/self` 失败并回退到 `POST /api/user/login` 时，`signIn()` 不再把登录响应中的占位 `quota === 0 && used_quota === 0` 当作真实 `$0.00` 余额覆写缓存；真实耗尽账号（`quota === 0 && used_quota > 0`）与正余额零消耗账号（`quota > 0 && used_quota === 0`）保持兼容。
-- **保留 WAF/过期原因与非 WAF 会话补查**：若前序 `/api/user/self` 已确认被阿里云 WAF 拦截，则不再重复撞 WAF，直接保留 `blocked` 原因回退 `spendOf()` 并提示未覆写为 `$0.00`（由宿主保留上次有效余额）；仅在前序未触发 WAF 且登录下发了 `session` Cookie 时，用新会话 Cookie（剥离过期 `accessToken`）补查一次 `/api/user/self`。
-
-> 更早版本（0.1.11 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.14**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
+> 更早版本（0.1.12 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.15**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
 
 ## 快速上手
 
@@ -60,19 +61,19 @@
 
 ```bash
 # 在有 Node.js / npm 的终端查询目标版本；确认可用后再安装
-npm view opencode-agentrouter-auth@0.1.14 version --registry=https://registry.npmjs.org
+npm view opencode-agentrouter-auth@0.1.15 version --registry=https://registry.npmjs.org
 
 # Docker：查询成功后安装，容器名按你的实际部署修改
-docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.14
+docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.15
 
 # 或者，本地 / 原生进程部署
-magpie plugin add npm:opencode-agentrouter-auth@0.1.14
+magpie plugin add npm:opencode-agentrouter-auth@0.1.15
 ```
 
 - Docker 与原生进程命令二选一。安装后用 `magpie plugin list --json`（Docker 中在命令前加 `docker exec magpie`）核对插件，再在面板检查 AgentRouter 的插件选项和登录状态。
 - 如果版本查询返回 `E404`，该版本在所查 registry 尚不可用；不要把源码版本号当成 npm 已发布证明，可改用下方源码安装。若仅宿主安装失败，可运行 `magpie plugin registry` 检查它实际使用的 registry；查询命令不会替你修改宿主设置。
 - 已用本地目录安装的用户，继续更新原目录即可；不要直接再添加一份 npm 插件。先备份并确认宿主如何关联插件路径、认证及选项，再决定是否迁移，避免重复注册或丢失原配置。
-- 固定 `@0.1.14` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
+- 固定 `@0.1.15` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
 - 已通过 npm 安装的用户，升级或降级前须确认当前宿主的**单包替换方式以及认证/选项保留行为**；未确认前暂停操作，不直接重复执行 `plugin add`。旧版本也须经 npm 查询确认存在，不能假设仓库旧版本都已发布。下方[升级/回滚指南](<docs/OPTIMIZATION.md#11-升级与回退>)针对本地包/目录备份，不是已验证的 npm 定点降级流程。
 
 #### Docker 源码安装
@@ -100,9 +101,9 @@ magpie plugin add /path/to/agentrouter-magpie-plugin
 
 ---
 
-### 2. 登录并绑定账号（0.1.14）
+### 2. 登录并绑定账号（0.1.15）
 
-以下流程适用于已加载 0.1.14 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
+以下流程适用于已加载 0.1.15 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
 ```bash
 docker exec -it magpie magpie plugin login agentrouter
 # 非 Docker 环境直接运行：magpie plugin login agentrouter
@@ -168,9 +169,8 @@ docker exec magpie magpie quota agentrouter
 - **API 接口地址 (Base URL)**：`https://你的-magpie-域名/v1`（本地直连填 `http://localhost:3425/v1`）
 - **API Key**：你在 magpie 中配置的 Caller Key（网关访问密钥）
 - **模型名称**：
-  - `agentrouter/gpt-5.6-sol`
-  - `agentrouter/gpt-6-astra`
-  - `agentrouter/gpt-6.1-sol`
+  - `agentrouter/gpt-6.2-sol`
+  - `agentrouter/gpt-6.2-astra`
   （或你在 magpie 中配置的统一全局模型名称）
 
 > 💡 **请求头说明**：AgentRouter 网关强制校验客户端标识（User-Agent 白名单）。本插件**默认已自动附带官方兼容的客户端请求头**，日常在任意客户端发起调用均无需做任何额外请求头配置。

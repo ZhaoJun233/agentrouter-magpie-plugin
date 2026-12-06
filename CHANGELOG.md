@@ -2,7 +2,14 @@
 
 [使用说明](<README.md>) · [优化设计与兼容边界](<docs/OPTIMIZATION.md>)
 
-本页记录源码行为，当前版本为 **0.1.14**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+本页记录源码行为，当前版本为 **0.1.15**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+
+## 0.1.15 — 2026-12-06
+
+- **安全边界与漏洞修复**：[pr-policy.cjs](<.github/scripts/pr-policy.cjs>) 改用循环收敛的 `stripHtmlComments` 剥离嵌套、混淆及未闭合 HTML 注释（修复 CodeQL Alert #1）；[local-checkin.mjs](<local-checkin.mjs>) 重写 `readLocal` 为先以 `O_RDONLY | O_NOFOLLOW` 打开描述符再执行 `handle.stat()` 校验（无内核 `O_NOFOLLOW` 平台在打开后补齐 `lstat` 与 `dev`/`ino` 一致性校验，消除先检后开 TOCTOU，修复 CodeQL Alert #2）；[index.mjs](<index.mjs>) 为控制面与模型清单请求显式设置 `redirect: "error"`、收敛 `signIn`/`balanceByToken`/`checkinOf`/`oauthState`/`siteAuthConfig` 错误回显、实施 `jsonOrText` 有界读取（默认 128 KiB / 模型列表 1 MiB，保留大体积 HTML WAF 识别）、新增 `isSafeRequestUrl` / 收紧 `isURLish` 并在 `headersOf` 过滤 `RESERVED_CUSTOM_HEADERS`。
+- **Magpie 宿主集成与多协议模型目录**：[package.json](<package.json>) 补齐 `magpie.name`、内联 SVG `magpie.icon` 与中/英 `magpie.summary`；[index.mjs](<index.mjs>) 补齐 `auth.website`，为 `modelsOf` 兜底返回附加 `Symbol.for("magpie.fellBack")` 与 `Symbol.for("magpie.fellBackWhy")` 避免覆写宿主缓存并接入宿主 `signal`；默认声明模型升级为 `gpt-6.2-sol` / `gpt-6.2-astra`（内置 1.05M 上下文、128K 输出、视觉输入与 `low`/`medium`/`high`/`xhigh` `variants`）；新增纯 Anthropic 模型识别（`@ai-sdk/anthropic` 并在 `/messages` 端点附加 `x-api-key`）；默认 Codex 头补充 `originator: "codex_cli_rs"` 并透传合法来路 `codex_cli_rs/*`、`claude-cli/*`、`claude-code/*` UA（Claude UA 不附带 Codex `originator`）。
+- **Responses 兼容扩展**：[request.mjs](<request.mjs>) 扩展路径匹配支持 `/responses/compact` 与 `/responses/input_tokens`（仅主端点 `/responses` 注入 `store: false`）；新增 `isServerReference` 识别并保护无 `type` 的纯 `{ id }` 引用；`hasInlineContent` 新增支持 `custom_tool_call`、`custom_tool_call_output` 与 `additional_tools`；随 `portableResponses` 新增保守的 `patchToolSchemas`（递归清理非 `strict` 工具 `parameters.required` 中未声明的悬空字段与空 `required: []`）。
+- **测试与文档同步**：本地通过 **Node.js 475 项、policy 14 项、Python 2 项**回归，并在 `wap-vps` 完成 `0.1.15-dev.1` 试部署复审；npm 安装示例、登录流程与升级指南固定到 0.1.15，README 保持仅展示近三个版本（0.1.15 / 0.1.14 / 0.1.13）的改动日志，更早历史完整保留在本页。
 
 ## 0.1.14 — 2026-12-06
 
