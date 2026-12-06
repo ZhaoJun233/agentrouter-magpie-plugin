@@ -81,6 +81,10 @@ input[type="number"] {
   margin-top: 16px;
 }
 
+.notice-row {
+  margin-top: 16px;
+}
+
 button {
   min-height: 32px;
   padding: 5px 12px;

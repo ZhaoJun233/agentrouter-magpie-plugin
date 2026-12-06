@@ -1,16 +1,18 @@
-# 0.1.13 优化与兼容边界
+# 0.1.14 优化与兼容边界
 
 [使用说明](<../README.md>) · [版本记录](<../CHANGELOG.md>) · [MIT 许可](<../LICENSE>)
 
-本文说明 **0.1.13** 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.1.13，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
+本文说明 **0.1.14** 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.1.14，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
+
+0.1.14 在实际模型校验中新增默认关闭的 `allowModelSuffixes` 开关与 `modelSuffix` 主名称匹配，以及默认开启的 `modelMismatchNotifications`（[model-notice.mjs](<../model-notice.mjs>)）日志与 `magpie.tag` 提醒。开启后缀放行时仅按提供商模型目录最长匹配或完整请求 ID 的 `-` 边界放行任意非空后缀（仅 `gemini-*` 允许省略 `google/` 前缀），保留原始响应并不追加重试；通知桥接全程非阻塞，不影响校验结论与零输出错误保留边界。细节见下文第 10 节和 [使用说明](<../README.md#0114允许同模型不同后缀与错配提醒>)。
 
 0.1.13 新增默认开启的**实际模型校验**（[PR #24](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/pull/24) / [Issue #23](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/23)），为原有“不自动重试”约定确立了明确的模型错配例外。`modelGuardEnabled` 默认开启，`maxModelAttempts` 是包含首次请求的总次数，最小 2、默认 3；3 不是设置上限。该变化会完整暂存成功 JSON / SSE 后再交付，延后流式显示，并可能因重复请求增加计费或重复上游内置工具动作。关闭校验恢复原有流式路径。细节见下文第 10 节和 [使用说明](<../README.md#0113实际模型校验与尝试次数设置pr-24>)。
 
 0.1.12 在 `signIn()`、`balance()` 与 `usageOf()` 中排除 `/api/user/login` 占位 `quota === 0 && used_quota === 0` 导致的 `$0.00 / $0.00` 误覆写，在已确认 WAF 拦截时保留 `blocked` 原因并直接回退 `spendOf()`，并在非 WAF 场景且登录返回 `Set-Cookie: session=...` 时补查一次 `/api/user/self`（不发送空/过期 `Authorization` 头）。
 
-0.1.11 针对上游 Gemini 模型自动路由至 `@ai-sdk/google` `/v1beta`，补充 1M 上下文、多模态输入、思考强度 `variants`、路径归一化、`x-goog-api-key` 注入及单元素数组错误封套识别；使用 Gemini 系列模型时请先接入 Agent（比如 Pi）再进行使用，详见 [README](<../README.md#0111上游-gemini-native-自动适配>)。
+0.1.11 针对上游 Gemini 模型自动路由至 `@ai-sdk/google` `/v1beta`，补充 1M 上下文、多模态输入、思考强度 `variants`、路径归一化、`x-goog-api-key` 注入及单元素数组错误封套识别；使用 Gemini 系列模型时请先接入 Agent（比如 Pi）再进行使用，详见 [CHANGELOG](<../CHANGELOG.md#0111--2026-12-03>)。
 
-0.1.10 增加 `codex-session-repair` 有损清理开关和中文功能说明。开关默认关闭；其发送前删减不等同于恢复本地会话，具体边界见 [README](<../README.md#0110会话资源清理与中文功能选项>)。
+0.1.10 增加 `codex-session-repair` 有损清理开关和中文功能说明。开关默认关闭；其发送前删减不等同于恢复本地会话，具体边界见 [CHANGELOG](<../CHANGELOG.md#0110--2026-11-17>)。
 
 ## 1. 优化什么，不优化什么
 
@@ -56,7 +58,8 @@
 | [session-repair.mjs](<../session-repair.mjs>) | 只清理发送副本中已识别的资源绑定；原对象和客户端文件不变，空输入/不可重放的工具数据明确报错 |
 | [content-filter.mjs](<../content-filter.mjs>) | 加载私有字面量词表，保护代码、工具数据和不透明内容 |
 | [response.mjs](<../response.mjs>) | JSON 错误分类、SSE 前导观察、失败说明与原始流转交 |
-| [model-guard.mjs](<../model-guard.mjs>) | 协议模型字段校验、完整响应暂存、可重放请求快照与错配总次数预算；普通上游错误不触发校验重试 |
+| [model-guard.mjs](<../model-guard.mjs>) | 协议模型字段校验、按目录主名称放行不同后缀、完整响应暂存、可重放请求快照与错配总次数预算；普通上游错误不触发校验重试 |
+| [model-notice.mjs](<../model-notice.mjs>) | 模型错配与后缀放行时的非阻塞日志提醒（`showToast` / `app.log`）与 `magpie.tag` 模型标签，脱敏并截断异常模型名 |
 | [index.mjs](<../index.mjs>) | 对接宿主选项及 fetch；缺失 key 时本地拒绝，只有模型校验明确错配才在设定次数内再次发送 |
 
 共享读取器是内部模块，不新增根入口公开 API。0.1.5 没有新增依赖、环境变量、提供商选项或登录配置迁移。
@@ -108,7 +111,7 @@ GitHub Cookie 是可选签到续期的高权限会话，不随升级自动采集
 - `send-codex-headers`：**发送 Codex 客户端请求头**，默认开启，与正文选项独立。
 - `codex-session-repair`：**清理 Codex 会话的旧资源绑定（有损）**，默认关闭。由既有 `input.magpie.option(provider, key)` 读取，每次请求按最新已保存值决定是否清理；支持 `confirm` 的宿主提供风险确认，不新增页面或认证字段。
 
-实际模型校验的 `modelGuardEnabled` / `maxModelAttempts` 使用本插件 JSON 选项，并由 provider 面板一起保存。校验默认开启，次数最小 2、默认 3，包含首次请求；关闭后隐藏次数输入框并恢复原有流式行为。
+实际模型校验的 `modelGuardEnabled`、`maxModelAttempts`、`allowModelSuffixes`（默认 `false`）与 `modelMismatchNotifications`（默认 `true`）使用本插件 JSON 选项，并由 provider 面板一起保存。校验默认开启，次数最小 2、默认 3，包含首次请求；关闭校验后隐藏相关子项并恢复原有流式行为。
 
 429 的缺省等待时间通过原生插件 JSON 选项 `retryAfterSeconds` 配置，默认 10 秒。`package.json` 的 `magpie.options` 提供示例，宿主通过插件入口第二个参数传入已保存选项。账号 `metadata.retryAfterSeconds` 可覆盖它，同名顶层账号字段继续沿用既有优先级。原生页面保存后宿主重载插件；手工修改账号配置后须重新加载插件或重启宿主。数值不放入仅支持布尔值的 `auth.options`。
 
@@ -254,7 +257,7 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
 - 错误诊断改写设为 JSON，并移除 `content-length`、`content-encoding`、`transfer-encoding`、`etag`、`content-md5`、`digest`。模型校验暂存成功响应时保留字节和应用头，仅移除 `content-length`、`content-encoding`、`transfer-encoding`。
 - 不改写的路径保留原始正文和对应响应头；默认客户端标识开关与用户配置头仍遵循插件既有规则。不要把 Cookie 或 Authorization 当作普通客户端标识示例传播。
 
-**普通错误不追加上游 fetch；缺失 key 时为零。** 唯一明确的例外是开启实际模型校验后，成功响应明确报告其他模型：丢弃该响应并在用户设置的总次数内发送同一份已处理请求。默认总次数为 3（首次加最多 2 次重试），最小 2，可以填写更大的整数；连续错配达到预算即返回 400，任意一次匹配只交付那次响应。异常、认证、余额、限流和内容策略错误不扩大此预算或触发校验重试。
+**普通错误不追加上游 fetch；缺失 key 时为零。** 唯一明确的例外是开启实际模型校验后，成功响应明确报告不符合当前规则的模型：默认按严格 API ID 比较，开启 `allowModelSuffixes` 后允许同一主名称的任意非空 `-` 后缀（仅 `gemini-*` 允许省略 `google/` 前缀）；被判定为错配时丢弃该响应并在用户设置的总次数内发送同一份已处理请求。默认总次数为 3（首次加最多 2 次重试），最小 2，可以填写更大的整数；连续错配达到预算即返回 400，任意一次符合要求只交付那次响应。异常、认证、余额、限流和内容策略错误不扩大此预算或触发校验重试，通知开关 `modelMismatchNotifications` 也不影响放行或重试判定。
 
 校验只读取协议模型元数据，不扫描正文或工具参数；缺失声明时无法确认模型而透传。完整暂存覆盖晚到或变化的字段，每次响应检查或请求流读取限制 64 MiB / 10 分钟；取消、超限、超时和读取失败时不放行部分回答。零输出前置元数据紧接上游错误时交由 `response.mjs` 保留限流/业务错误，错配输出与后续上游错误并存时直接终止，不把错配工具调用交给客户端。
 
@@ -262,11 +265,12 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
 
 ## 11. 升级与回退
 
-1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.1.13 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
+1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.1.14 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
 2. 在受保护的位置备份当前插件版本、私有词表及宿主管理的配置；不要将凭据备份加入公开仓库。
-3. 使用已核验的完整本地包或完整插件目录升级，不能只覆盖入口文件。[body-inspection.mjs](<../body-inspection.mjs>) 与 0.1.10 新增的 [session-repair.mjs](<../session-repair.mjs>) 是运行时必需模块；0.1.13 还必需 [model-guard.mjs](<../model-guard.mjs>) 及 `ui/` 面板文件，漏带会导致加载或面板失败。
+3. 使用已核验的完整本地包或完整插件目录升级，不能只覆盖入口文件。[body-inspection.mjs](<../body-inspection.mjs>) 与 0.1.10 新增的 [session-repair.mjs](<../session-repair.mjs>) 是运行时必需模块；0.1.13 起必需 [model-guard.mjs](<../model-guard.mjs>) 及 `ui/` 面板文件，0.1.14 起还必需 [model-notice.mjs](<../model-notice.mjs>)，漏带会导致加载或面板失败。
 4. 无需迁移认证字段或环境变量；升级前后核对旧 key、site 和其他设置不变，不必重新登录。新增有损开关默认关闭，旧开关值不改写。重新加载插件，让运行中的 loader 使用新源码与规则快照。先确认独立开关组合符合自己的使用意图。
 5. 如只需停用正文变换，可关闭三个正文选项；这不会停用响应诊断。需要完整回退时，恢复此前验证过的完整版本并重新加载，不混用新旧模块。
+   回退到 0.1.13 会失去 `allowModelSuffixes` 同模型后缀放行与 `modelMismatchNotifications` / [model-notice.mjs](<../model-notice.mjs>) 提醒标注。
    回退到 0.1.12 会失去实际模型校验（[model-guard.mjs](<../model-guard.mjs>)）与 Magpie 提供商编辑页校验面板（`ui/`）。
    回退到 0.1.11 会失去 [Issue #21](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/21) 的登录占位 `0 / 0` 余额拦截与 WAF 错误透传修复。
    回退到 0.1.10 会失去上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动分流、路径归一化、`x-goog-api-key` 注入以及单元素数组错误封套识别。
@@ -287,6 +291,8 @@ npm pack --dry-run
 ```
 
 Python 命令仅执行维护脚本的测试部分，不调用 Docker。这些回归不需要真实账号或凭据；不要用真实登录或生产请求替代合成回归。
+
+0.1.14 发布准备在 Windows、Node.js v24.22.1、Python 3.13.12 上完成 **Node.js 445 项、policy 13 项、Python 2 项**本地回归；打包预检为 21 个文件，包含 `model-guard.mjs`、`model-notice.mjs` 与 `ui/` 面板资源，不包含测试文件、私有词表、凭据或会话记录。合成检查不代表真实模型调用、浏览器面板操作或宿主升级已验证。
 
 0.1.13 发布准备在 Windows、Node.js v24.22.1、Python 3.13.12 上完成 **Node.js 438 项、policy 13 项、Python 2 项**本地回归；打包预检为 20 个文件，包含 `model-guard.mjs` 与 `ui/` 面板资源，不包含测试文件、私有词表、凭据或会话记录。[PR #24](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/pull/24)（合并提交 `2e5da55`）的 GitHub Actions CI（Linux/Windows × Node 20/22/24）、`PR policy` 与 `CodeQL analysis` 均通过。合成检查不代表真实模型调用、浏览器面板操作或宿主升级已验证。
 
@@ -312,7 +318,7 @@ PR 作者报告的真实账号复测为 2 次 `/api/token` 请求、0 次 `/api/
 - [文本过滤回归](<../content-filter.test.mjs>) 与 [请求内联回归](<../request-replay.test.mjs>)：四种开关组合、空/非空概率数据、无变化字节、幂等性、工具及不透明状态保留。
 - [会话清理回归](<../session-repair.test.mjs>)：默认关闭、仅布尔 `true` 开启、请求间即时切换、客户端输入保留、工具关联、空输入/不透明工具零请求、独立开关组合及既有读取边界。
 - [Gemini 兼容回归](<../gemini-compat.test.mjs>)：按 `supported_endpoint_types`（及 `gemini-*` 兜底）分流至 `@ai-sdk/google` `/v1beta`、1M 上下文与 `variants` 声明、`/v1/models/...` → `/v1beta/models/...` 路径归一化、`x-goog-api-key` 与 Codex UA 协同、Gemini 正文免于 `/responses` 改写及单元素数组错误封套处理。
-- [模型校验回归](<../model-guard.test.mjs>)：Gemini Native / Responses / Chat / Anthropic 协议模型元数据校验、末尾与变更模型字段暂存、可配置 `maxModelAttempts` 与 `modelGuardEnabled` 开关、不可重放请求流快照、取消与 64 MiB / 10 分钟边界、面板沙箱交互资源、`URIError` 与非 JSON 请求透传、零输出前置错误保留及终态 400 防二次改写。
+- [模型校验回归](<../model-guard.test.mjs>)：Gemini Native / Responses / Chat / Anthropic 协议模型元数据校验、末尾与变更模型字段暂存、可配置 `maxModelAttempts` 与 `modelGuardEnabled` 开关、`modelSuffix` 目录主名称解析与 `allowModelSuffixes` 放行/拦截规则、`modelMismatchNotifications`（`model-notice.mjs`）非阻塞日志与 `magpie.tag` 标注、不可重放请求流快照、取消与 64 MiB / 10 分钟边界、面板沙箱交互资源、`URIError` 与非 JSON 请求透传、零输出前置错误保留及终态 400 防二次改写。
 
 ## 13. 已知非保证
 

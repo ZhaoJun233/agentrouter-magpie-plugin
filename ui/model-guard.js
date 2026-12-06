@@ -6,6 +6,10 @@
   const attemptsRow = document.getElementById("model-guard-attempts-row");
   const attempts = document.getElementById("max-model-attempts");
   const summary = document.getElementById("attempts-summary");
+  const noticeRow = document.getElementById("model-notice-row");
+  const noticeEnabled = document.getElementById("model-notice-enabled");
+  const suffixRow = document.getElementById("model-suffix-row");
+  const suffixEnabled = document.getElementById("model-suffix-enabled");
   const save = document.getElementById("save-model-guard");
   const status = document.getElementById("model-guard-status");
   let ready = false;
@@ -39,6 +43,8 @@
   function render() {
     controls.disabled = !ready || saving;
     attemptsRow.hidden = !enabled.checked;
+    noticeRow.hidden = !enabled.checked;
+    suffixRow.hidden = !enabled.checked;
     attempts.disabled = !enabled.checked || !ready || saving;
     attempts.required = enabled.checked;
     const value = readAttempts();
@@ -62,6 +68,9 @@
     render();
   });
 
+  noticeEnabled.addEventListener("change", () => message("设置尚未保存。"));
+  suffixEnabled.addEventListener("change", () => message("设置尚未保存。"));
+
   // Magpie frames panels with sandbox="allow-scripts" (no allow-forms) and
   // form-action 'none', so use explicit click/Enter handlers instead of form submit.
   async function saveSettings() {
@@ -74,6 +83,8 @@
       return;
     }
     const nextEnabled = enabled.checked;
+    const nextNoticeEnabled = noticeEnabled.checked;
+    const nextAllowSuffixes = suffixEnabled.checked;
     // Turning the feature off must remain possible with an invalid hidden field.
     const nextAttempts = requestedAttempts ?? lastValidAttempts;
     saving = true;
@@ -84,6 +95,8 @@
       await window.magpie.options.set({
         ...latest,
         modelGuardEnabled: nextEnabled,
+        modelMismatchNotifications: nextNoticeEnabled,
+        allowModelSuffixes: nextAllowSuffixes,
         maxModelAttempts: nextAttempts,
       });
       lastValidAttempts = nextAttempts;
@@ -104,9 +117,9 @@
   });
 
   attempts.addEventListener("keydown", event => {
-    if (event.key !== "Enter") return;
+    if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
-    void saveSettings();
+    if (!event.repeat) void saveSettings();
   });
 
   async function initialize() {
@@ -119,6 +132,8 @@
       await bridge.ready;
       const options = optionObject(await bridge.options.get());
       enabled.checked = options.modelGuardEnabled !== false;
+      noticeEnabled.checked = options.modelMismatchNotifications !== false;
+      suffixEnabled.checked = options.allowModelSuffixes === true;
       lastValidAttempts = storedAttempts(options.maxModelAttempts);
       attempts.value = String(lastValidAttempts);
       ready = true;

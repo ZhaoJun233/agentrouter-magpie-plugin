@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import plugin from "./index.mjs";
-import { fetchWithModelGuard } from "./model-guard.mjs";
+import { fetchWithModelGuard, modelSuffix } from "./model-guard.mjs";
+import { createModelMismatchReporter } from "./model-notice.mjs";
 
 const encoder = new TextEncoder();
 const geminiUrl = "https://agentrouter.org/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse";
@@ -15,7 +16,10 @@ const sse = (text, headers = {}) => new Response(text, {
   headers: { "content-type": "text/event-stream; charset=utf-8", ...headers },
 });
 
-async function load(t, replies, { enabled = true, consumeRequest = false, maxAttempts, pluginOptions = {} } = {}) {
+async function load(t, replies, {
+  enabled = true, consumeRequest = false, maxAttempts, pluginOptions = {},
+  magpie = {}, client, providerModels = {},
+} = {}) {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   const calls = [];
@@ -33,12 +37,15 @@ async function load(t, replies, { enabled = true, consumeRequest = false, maxAtt
     const reply = replies[calls.length - 1];
     return typeof reply === "function" ? reply(call) : reply;
   };
-  const hooks = await plugin({ magpie: { option: () => undefined } }, {
+  const hooks = await plugin({
+    magpie: { option: () => undefined, ...magpie },
+    ...(client ? { client } : {}),
+  }, {
     modelGuardEnabled: enabled,
     ...(maxAttempts === undefined ? {} : { maxModelAttempts: maxAttempts }),
     ...pluginOptions,
   });
-  const loader = await hooks.auth.loader(async () => ({ key: "sk-model-guard-fixture" }), {});
+  const loader = await hooks.auth.loader(async () => ({ key: "sk-model-guard-fixture" }), { models: providerModels });
   return { loader, calls, hooks };
 }
 
@@ -715,10 +722,13 @@ test("panel assets avoid sandbox-blocked form submission and use Magpie theme va
   assert.ok(!/<form\b/i.test(html), "panel must not rely on <form> inside sandbox='allow-scripts'");
   assert.ok(!/type\s*=\s*["']submit["']/i.test(html), "save button must use type='button'");
   assert.ok(/id="save-model-guard"[^>]*type="button"/.test(html));
+  assert.ok(html.includes('id="model-suffix-enabled"') && html.includes('id="model-notice-enabled"'));
+  assert.ok(html.includes('src="model-guard.js"') && !html.includes("model-guard.js?v="));
   assert.ok(js.includes('save.addEventListener("click"'));
   assert.ok(js.includes('attempts.addEventListener("keydown"'));
+  assert.ok(js.includes("allowModelSuffixes") && js.includes("modelMismatchNotifications"));
   assert.ok(!js.includes('addEventListener("submit"'));
-  assert.ok(css.includes("--magpie-line") && css.includes("--magpie-red"));
+  assert.ok(css.includes("--magpie-line") && css.includes("--magpie-red") && css.includes(".notice-row"));
   assert.ok(!css.includes("--magpie-border") && !css.includes("--magpie-danger"));
 });
 
@@ -813,4 +823,187 @@ test("pathological modelVersion strings never turn terminal 400 mismatch errors 
     assert.equal(calls.length, 2);
     await assertMismatch(res, carbon, weirdModel, 2);
   }
+});
+
+test("modelSuffix resolves main names, Google Gemini namespace, catalog entries, and invalid candidates", () => {
+  const catalog = ["gemini-4-carbon", "gemini-4-carbon-preview", "gpt-6.1-sol", "claude-opus-5", "custom-model-v2"];
+  assert.equal(modelSuffix("gemini-4-carbon", "gemini-4-carbon", catalog), "");
+  assert.equal(modelSuffix("models/gemini-4-carbon", "google/gemini-4-carbon-es", catalog), "-es");
+  assert.equal(modelSuffix("google/gemini-4-carbon", "gemini-4-carbon-ps", catalog), "-ps");
+  assert.equal(modelSuffix("gemini-4-carbon-es", "gemini-4-carbon-ps", catalog), "-ps");
+  assert.equal(modelSuffix("gpt-6.1-sol", "gpt-6.1-sol-custom-tier", catalog), "-custom-tier");
+  assert.equal(modelSuffix("claude-opus-5", "claude-opus-5-thinking", catalog), "-thinking");
+  assert.equal(modelSuffix("custom-model-v2", "custom-model-v2-alpha", catalog), "-alpha");
+  // Longest matching catalog entry prevents collapsing distinct variants into base models.
+  assert.equal(modelSuffix("gemini-4-carbon-preview", "gemini-4-carbon-es", catalog), null);
+  assert.equal(modelSuffix("gemini-4-carbon-preview", "gemini-4-carbon-preview-es", catalog), "-es");
+  // Without catalog entry, never strip trailing hyphen segments by guessing.
+  assert.equal(modelSuffix("unlisted-model-es", "unlisted-model-ps", []), null);
+  assert.equal(modelSuffix("unlisted-model-es", "unlisted-model-es-ps", []), "-ps");
+  // Non-Google namespace, hyphen boundary violation, empty suffix, slash, whitespace, and control chars are rejected.
+  assert.equal(modelSuffix("gpt-6.1-sol", "openai/gpt-6.1-sol-es", catalog), null);
+  assert.equal(modelSuffix("google/gpt-6.1-sol", "gpt-6.1-sol-es", catalog), null);
+  assert.equal(modelSuffix("gemini-4-carbon", "gemini-4-carbon2", catalog), null);
+  assert.equal(modelSuffix("gemini-4-carbon", "gemini-4-carbon-", catalog), null);
+  assert.equal(modelSuffix("gemini-4-carbon", "gemini-4-carbon-es/fast", catalog), null);
+  assert.equal(modelSuffix("gemini-4-carbon", "gemini-4-carbon-es extra", catalog), null);
+  assert.equal(modelSuffix("gemini-4-carbon", "gemini-4-carbon-\u0007es", catalog), null);
+});
+
+test("allowModelSuffixes defaults to strict rejection of -es/-ps and retries", async t => {
+  const { loader, calls } = await load(t, [
+    () => Response.json({ modelVersion: "google/gemini-4-carbon-es", candidates: [] }),
+    () => Response.json({ modelVersion: "gemini-4-carbon-ps", candidates: [] }),
+    () => Response.json({ modelVersion: carbon, candidates: [{ content: { parts: [{ text: "exact" }] } }] }),
+  ]);
+  const res = await loader.fetch(geminiUrl, { method: "POST", body: "{}" });
+  assert.equal(res.status, 200);
+  assert.equal(calls.length, 3);
+  assert.equal((await res.json()).modelVersion, carbon);
+});
+
+test("allowModelSuffixes passes arbitrary suffixes on first attempt across protocols and preserves raw body", async t => {
+  const geminiRaw = JSON.stringify({ modelVersion: "google/gemini-4-carbon-ps", candidates: [{ content: { parts: [{ text: "gemini ok" }] } }] });
+  const responsesRaw = JSON.stringify({ id: "resp_1", model: "gpt-6.1-sol-canary", output: [] });
+  const chatRaw = JSON.stringify({ id: "chat_1", model: "gpt-6-astra-fast", choices: [{ message: { role: "assistant", content: "hi" } }] });
+  const anthropicSse = event({ type: "message_start", message: { id: "msg_1", model: "claude-opus-5-es", content: [] } }, "message_start") +
+    event({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } }, "content_block_delta");
+  const customRaw = JSON.stringify({ model: "vendor-custom-api-ps", output: [] });
+
+  const { loader, calls } = await load(t, [
+    () => new Response(geminiRaw, { headers: { "content-type": "application/json" } }),
+    () => new Response(responsesRaw, { headers: { "content-type": "application/json" } }),
+    () => new Response(chatRaw, { headers: { "content-type": "application/json" } }),
+    () => sse(anthropicSse),
+    () => new Response(customRaw, { headers: { "content-type": "application/json" } }),
+  ], {
+    pluginOptions: { allowModelSuffixes: true },
+    providerModels: { "vendor-custom": { id: "vendor-custom", api: { id: "vendor-custom-api" } }, "claude-opus-5": { id: "claude-opus-5" } },
+  });
+
+  const g = await loader.fetch(geminiUrl, { method: "POST", body: "{}" });
+  assert.equal(await g.text(), geminiRaw);
+  const r = await loader.fetch(responseUrl, { method: "POST", body: JSON.stringify({ model: "gpt-6.1-sol" }) });
+  assert.equal(await r.text(), responsesRaw);
+  const c = await loader.fetch("https://agentrouter.org/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "gpt-6-astra" }) });
+  assert.equal(await c.text(), chatRaw);
+  const a = await loader.fetch("https://agentrouter.org/v1/messages", { method: "POST", body: JSON.stringify({ model: "claude-opus-5" }) });
+  assert.equal(await a.text(), anthropicSse);
+  const custom = await loader.fetch(responseUrl, { method: "POST", body: JSON.stringify({ model: "vendor-custom-api-es" }) });
+  assert.equal(custom.status, 200);
+  assert.equal(await custom.text(), customRaw);
+  assert.equal(calls.length, 5);
+});
+
+test("allowModelSuffixes still rejects different main names and late SSE main-name switches", async t => {
+  const mixedSse = event({ type: "response.created", response: { model: "gpt-6.1-sol-es", output: [] } }, "response.created") +
+    event({ type: "response.output_text.delta", delta: "partial" }, "response.output_text.delta") +
+    event({ type: "response.completed", response: { model: "gpt-6-astra-es", output: [] } }, "response.completed");
+  const { loader, calls } = await load(t, [
+    () => sse(mixedSse),
+    () => sse(mixedSse),
+  ], {
+    maxAttempts: 2,
+    pluginOptions: { allowModelSuffixes: true },
+  });
+  await assertMismatch(
+    await loader.fetch(responseUrl, { method: "POST", body: JSON.stringify({ model: "gpt-6.1-sol" }) }),
+    "gpt-6.1-sol",
+    "gpt-6-astra-es",
+    2,
+  );
+  assert.equal(calls.length, 2);
+});
+
+test("allowModelSuffixes with post-output upstream error preserves error diagnosis and reports allowedSuffix", async t => {
+  const notices = [];
+  const tags = [];
+  const failedSse = event({ type: "response.created", response: { model: "gpt-6.1-sol-ps", output: [] } }, "response.created") +
+    event({ type: "response.output_text.delta", delta: "partial output" }, "response.output_text.delta") +
+    event({ type: "response.failed", response: { status: "failed", model: "gpt-6.1-sol-ps", error: { code: "server_error", message: "boom" } } }, "response.failed");
+  const { loader, calls } = await load(t, [() => sse(failedSse)], {
+    pluginOptions: { allowModelSuffixes: true },
+    client: { tui: { showToast: arg => notices.push(arg.body) } },
+    magpie: { tag: (provider, map) => tags.push([provider, map]) },
+  });
+  const res = await loader.fetch(responseUrl, { method: "POST", body: JSON.stringify({ model: "gpt-6.1-sol" }) });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), failedSse);
+  assert.equal(calls.length, 1);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].title, "AgentRouter 后缀模型已允许");
+  assert.equal(notices[0].variant, "info");
+  assert.equal(tags[0][1]["gpt-6.1-sol"], "已允许后缀·上游错误");
+});
+
+test("modelMismatchNotifications logs toast/app.log, sets bounded magpie tags, and stays non-blocking on bridge errors", async t => {
+  const toasts = [];
+  const logs = [];
+  const tags = [];
+  const longModel = "other-\u0007\u200bmodel-" + "x".repeat(250);
+  const { loader, calls } = await load(t, [
+    () => Response.json({ modelVersion: "gemini-4-carbon-es" }),
+    () => Response.json({ modelVersion: longModel }),
+  ], {
+    maxAttempts: 2,
+    client: { tui: { showToast: arg => toasts.push(arg.body) } },
+    magpie: { tag: (provider, map) => tags.push([provider, map]) },
+  });
+  await assertMismatch(await loader.fetch(geminiUrl, { method: "POST", body: "{}" }), carbon, longModel, 2);
+  assert.equal(calls.length, 2);
+  assert.equal(toasts.length, 2);
+  assert.equal(toasts[0].variant, "warning");
+  assert.match(toasts[0].message, /第 1\/2 次请求。已丢弃整条回答，将重新请求。/);
+  assert.equal(toasts[1].variant, "error");
+  assert.ok(!/[\u0007\u200b]/.test(toasts[1].message));
+  assert.ok(toasts[1].message.length < 280);
+  assert.equal(tags[0][0], "agentrouter");
+  assert.equal(tags[0][1][carbon], "曾转发后缀 -es");
+  assert.equal(tags[1][1][carbon], "曾转发其他模型");
+
+  // app.log fallback when tui.showToast is absent + 16-char tag cap on long suffix.
+  const reporter = createModelMismatchReporter({
+    client: { app: { log: arg => logs.push(arg.body) } },
+    magpie: { tag: (_p, map) => tags.push(map) },
+  });
+  reporter({
+    requestedModel: carbon,
+    actualModel: "gemini-4-carbon-very-long-suffix-name",
+    suffix: "-very-long-suffix-name",
+    attempt: 1, maxAttempts: 3, allowedSuffix: true, willRetry: false, upstreamFailure: false,
+  });
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].service, "agentrouter-model-guard");
+  assert.equal([...tags[2][carbon]].length, 16);
+
+  // Disabled reporter emits nothing; failing/hanging bridges do not block retries or leak responses.
+  assert.equal(createModelMismatchReporter({}, { enabled: false }), undefined);
+  const resilient = await load(t, [
+    () => Response.json({ modelVersion: flash }),
+    () => Response.json({ modelVersion: carbon, candidates: [{ content: { parts: [{ text: "ok" }] } }] }),
+  ], {
+    client: { tui: { showToast: () => Promise.reject(new Error("toast down")) } },
+    magpie: { tag: () => { throw new Error("tag down"); } },
+  });
+  const ok = await resilient.loader.fetch(geminiUrl, { method: "POST", body: "{}" });
+  assert.equal(ok.status, 200);
+  assert.equal(resilient.calls.length, 2);
+
+  // modelMismatchNotifications: false suppresses notices without altering suffix/mismatch decisions.
+  let mutedCalls = 0;
+  const muted = await load(t, [() => Response.json({ modelVersion: "gemini-4-carbon-es" })], {
+    pluginOptions: { allowModelSuffixes: true, modelMismatchNotifications: false },
+    client: { tui: { showToast: () => { mutedCalls++; } } },
+    magpie: { tag: () => { mutedCalls++; } },
+  });
+  const allowedMuted = await muted.loader.fetch(geminiUrl, { method: "POST", body: "{}" });
+  assert.equal(allowedMuted.status, 200);
+  assert.equal(mutedCalls, 0);
+});
+
+test("package manifest ships model-notice.mjs and defaults for allowModelSuffixes and modelMismatchNotifications", async () => {
+  const pkg = JSON.parse(await readFile(new URL("package.json", import.meta.url), "utf8"));
+  assert.ok(pkg.files.includes("model-notice.mjs"));
+  assert.equal(pkg.magpie.options.allowModelSuffixes, false);
+  assert.equal(pkg.magpie.options.modelMismatchNotifications, true);
 });

@@ -4,6 +4,7 @@ import { loadTextFilter } from "./content-filter.mjs";
 import { parseGithubCookie } from "./github-cookie.mjs";
 import { SessionRepairError } from "./session-repair.mjs";
 import { fetchWithModelGuard, isGuardTerminalResponse } from "./model-guard.mjs";
+import { createModelMismatchReporter } from "./model-notice.mjs";
 
 // AgentRouter (agentrouter.org) for magpie / OpenCode.
 //
@@ -1153,6 +1154,9 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
   // Provider panels save typed plugin options; auth.options only supports
   // booleans in Magpie. Keep the panel's toggle and count in one settings store.
   const modelGuardEnabled = () => options?.modelGuardEnabled !== false;
+  const reportModelMismatch = createModelMismatchReporter(input, {
+    provider: PROVIDER, enabled: options?.modelMismatchNotifications !== false,
+  });
   return {
     // The provider before anyone signs in: the models the vendor serves, so the
     // row has something to show, and the shape each listed one takes.
@@ -1309,6 +1313,10 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
         const auth = (await getAuth()) ?? {};
         const textFilter = textFilterEnabled() ? await loadTextFilter() : null;
         const base = apiBase(provider, auth);
+        const modelNames = [...new Set([
+          ...Object.keys(DECLARED_MODELS), ...Object.keys(GEMINI_MODEL_DEFAULTS),
+          ...Object.entries(provider?.models ?? {}).flatMap(([id, model]) => [id, model?.id, model?.api?.id]),
+        ].filter(id => typeof id === "string" && id))];
         return {
           baseURL: base,
           apiKey: apiKey(auth) || "agentrouter",
@@ -1345,6 +1353,9 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
             }
             const guarded = await fetchWithModelGuard(target, prepared, {
               enabled: modelGuardEnabled(), maxAttempts: options?.maxModelAttempts,
+              allowModelSuffixes: options?.allowModelSuffixes === true,
+              modelNames,
+              onMismatch: reportModelMismatch,
             });
             if (isGuardTerminalResponse(guarded)) return guarded;
             return explainResponse(guarded, {

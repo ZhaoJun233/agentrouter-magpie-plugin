@@ -8,10 +8,23 @@
 - [安全政策](<SECURITY.md>)：敏感信息处理与私密漏洞报告。
 
 - [优化设计与升级指南](<docs/OPTIMIZATION.md>)：问题背景、与参考项目的取舍、兼容边界、升级/回滚与本地验证。
-- [更新日志](<CHANGELOG.md>)：0.1.13 实际模型校验与尝试次数设置、0.1.12 登录占位 0/0 余额防覆写修复、0.1.11 上游 Gemini Native 自动适配、会话资源清理与历史版本的变化。
+- [更新日志](<CHANGELOG.md>)：0.1.14 允许同模型不同后缀与错配提醒、0.1.13 实际模型校验与尝试次数设置、0.1.12 登录占位 0/0 余额防覆写修复及更早历史版本的完整记录。
 - [本地签到说明](<LOCAL-CHECKIN.md>)：独立签到工具的使用与安全边界。
 
 > 仓库源码更新不等于 npm 发布或你的网关已升级。请按升级指南自行验证；不要把真实 Cookie、访问令牌、私有词表或抓包提交到仓库。
+
+### 0.1.14：允许同模型不同后缀与错配提醒
+
+- **允许同一模型的不同后缀（`allowModelSuffixes`，默认关闭）**：在 **AgentRouter 提供商编辑页 → 实际模型校验** 面板勾选 **允许同一模型的不同后缀** 并保存后，对所有模型按主名称与 `-` 连字符边界放行任意非空后缀（如 `-es`、`-ps` 或自定义后缀，不维护后缀白名单）。主名称优先按提供商模型目录最长匹配解析，没有目录依据时直接使用完整请求 ID，不猜测删减末尾词段；仅已知 Gemini `gemini-*` 模型允许省略 `google/` 命名空间前缀。获准后缀保留原始响应与实际模型字段，不追加重试；更换主名称、空后缀、包含 `/`、空白或控制字符的候选，以及同一 SSE 中先返回获准后缀、后出现其他主名称的响应仍会整条丢弃并按预算重试。
+- **模型错配提醒（`modelMismatchNotifications`，默认开启）**：在校验开启时生效，可在同一面板取消勾选或手动关闭。发生错配重试、终止或后缀放行时，通过宿主 `client.tui.showToast`（无该接口时降级到 `client.app.log`）记录请求/实际模型、后缀、尝试次数与后续动作（当前 Magpie 仅写入 `magpie log`，不弹桌面通知），并在支持 `magpie.tag` 时在请求模型旁标注「曾转发后缀 …」「曾转发其他模型」「已放行后缀 …」「已放行同名模型」或「已允许后缀·上游错误」（至多 16 字符；提示内名称清理控制字符并限制 200 字符）。通知桥接缺失、抛错或挂起不会阻塞请求、改变校验结论或泄漏错配输出。
+
+没有面板支持的宿主可通过本插件的 JSON 选项配置（保留已有 `retryAfterSeconds` 等其他选项），保存后重新加载插件：
+
+```json
+{ "modelGuardEnabled": true, "maxModelAttempts": 3, "allowModelSuffixes": false, "modelMismatchNotifications": true }
+```
+
+实现见 [model-guard.mjs](<model-guard.mjs>)、[model-notice.mjs](<model-notice.mjs>) 与 [ui/model-guard.html](<ui/model-guard.html>)，专项验证运行 `npm run test:model-guard`。
 
 ### 0.1.13：实际模型校验与尝试次数设置（PR #24）
 
@@ -19,100 +32,21 @@
 
 在 **AgentRouter 提供商编辑页 → 实际模型校验** 面板中设置 **校验实际返回模型**。开启后显示 **最多请求次数** 数字框，关闭时隐藏，修改后点击 **保存设置**。次数包含首次请求，**最小 2、默认 3**；3 只是初始值，不是可填写的上限，可以设为 5、10 等更大的整数。默认 3 次表示首次请求加最多 2 次重试；任意一次匹配即返回，连续错配达到设定次数则返回 HTTP 400、`agentrouter_model_mismatch`、请求模型、各次实际模型和尝试次数，并停止插件重试。
 
-面板使用 Magpie 官方的 `magpie.panels` 与本插件选项桥接接口。原生 `auth.options` 仅支持布尔开关，因此数字框和开关在同一面板保存，不添加第二个控制开关。没有面板支持的宿主可通过本插件的 JSON 选项配置，保存后重新加载插件：
+面板使用 Magpie 官方的 `magpie.panels` 与本插件选项桥接接口。原生 `auth.options` 仅支持布尔开关，因此数字框、校验开关、后缀放行与提醒开关在同一面板保存。`modelGuardEnabled: false` 关闭校验；数字框拒绝小于 2 或非整数的输入，手动编辑 JSON 时小于 2 的整数按 2 处理、无效值回退到 3。
 
-```json
-{ "modelGuardEnabled": true, "maxModelAttempts": 3 }
-```
-
-`modelGuardEnabled: false` 关闭校验；缺省仍开启。数字框拒绝小于 2 或非整数的输入；手动编辑 JSON 时，小于 2 的整数按 2 处理，无效值回退到 3。应保留已有 `retryAfterSeconds` 等其他选项。
-
-- **模型依据**：仅比较 API ID，去除首尾空白和开头的 `models/`，不进行别名、日期版本或模糊匹配。Gemini Native 检查 URL 中的请求模型与响应 `modelVersion`；Responses / Chat 检查请求 `model` 与响应 `model` / `response.model`；Anthropic Messages 检查响应 `model` / `message_start.message.model`。不扫描回答正文或工具参数中的同名字段。
+- **模型依据**：默认仅比较 API ID，去除首尾空白和开头的 `models/`，不进行别名、日期版本或模糊匹配（开启 `allowModelSuffixes` 后改按同主名称规则匹配）。Gemini Native 检查 URL 中的请求模型与响应 `modelVersion`；Responses / Chat 检查请求 `model` 与响应 `model` / `response.model`；Anthropic Messages 检查响应 `model` / `message_start.message.model`。不扫描回答正文或工具参数中的同名字段。
 - **显示延迟**：为发现末尾才报告的实际模型，开启时先完整暂存 HTTP 200 的 JSON / SSE，校验后再交付，流式回答会等生成结束才显示。暂存后的字节与应用响应头保留，移除失效的 `content-length`、`content-encoding`、`transfer-encoding`。关闭校验恢复原有流式路径。
 - **失败边界**：缺少可识别模型字段时无法判断，保留响应；编码、非 JSON 请求或畸形 URL 等无法识别请求模型时透传。错误响应不因模型校验追加重试；若在零输出前置元数据（如空 `response.created`）后即遇到 `response.failed` / 错误事件，保留上游限流或业务错误并交由 `response.mjs` 诊断；若已出现错配输出或有效工具调用后才出现上游错误，整条丢弃并直接返回终态 400（不经 `response.mjs` 二次改写）。取消后不开始下一次尝试。每次响应检查或请求流暂存上限为 **64 MiB / 10 分钟**，超限、超时或读取失败时返回 400，不放行部分回答。
 - **重复请求影响**：错配重试仍可能重复计费，或重复执行上游内置工具；丢弃客户端可见的工具调用不能撤回服务端已经执行的动作。重试复用相同的已处理正文、认证头和取消信号，不删历史、不切账号、不降级模型。400 用来停止插件预算内的尝试，不能禁止宿主或客户端另行发起请求。模型字段只是服务商的声明，不能证明实际运行的模型身份。
 
-该功能为既有“不新增自动重试”边界确立了明确的模型错配例外，不会将普通限流、业务错误或网络失败变成新的重试入口。实现见 [model-guard.mjs](<model-guard.mjs>) 与 [ui/model-guard.html](<ui/model-guard.html>)，专项验证运行 `npm run test:model-guard`。
+该功能为既有“不新增自动重试”边界确立了明确的模型错配例外，不会将普通限流、业务错误或网络失败变成新的重试入口。
 
 ### 0.1.12：修复登录占位 0/0 余额误覆写（Issue #21）
 
 - **识别登录占位零值**：当 `/api/user/self` 失败并回退到 `POST /api/user/login` 时，`signIn()` 不再把登录响应中的占位 `quota === 0 && used_quota === 0` 当作真实 `$0.00` 余额覆写缓存；真实耗尽账号（`quota === 0 && used_quota > 0`）与正余额零消耗账号（`quota > 0 && used_quota === 0`）保持兼容。
 - **保留 WAF/过期原因与非 WAF 会话补查**：若前序 `/api/user/self` 已确认被阿里云 WAF 拦截，则不再重复撞 WAF，直接保留 `blocked` 原因回退 `spendOf()` 并提示未覆写为 `$0.00`（由宿主保留上次有效余额）；仅在前序未触发 WAF 且登录下发了 `session` Cookie 时，用新会话 Cookie（剥离过期 `accessToken`）补查一次 `/api/user/self`。
 
-### 0.1.11：上游 Gemini Native 自动适配
-
-> **使用提示**：使用 Gemini 系列模型时，请先接入 Agent（比如 Pi）再进行使用。
-
-- **自动协议分流**：`modelsOf` 根据上游 `/v1/models` 返回的 `supported_endpoint_types`（含 `"gemini"` 时启用；缺省时按 `gemini-*` 模型 ID 兜底）将 Gemini 模型声明为 `@ai-sdk/google` 并指向对应的 `/v1beta` 基地址，不再对 Gemini 发送 `/v1/responses`；非 Gemini 模型继续使用 `@ai-sdk/openai` 与 Responses API，原有 GPT 路由不受影响。
-- **能力与思考强度声明**：为 Gemini 模型声明 1M 上下文（`1048576`，上游明确返回正数 `context_length` / `max_output_tokens` 时优先采用）、多模态输入（文本/图像/音频/视频/PDF）与思考强度 `variants`（如 `gemini-4-neon` 含 `low`/`medium`/`high`/`xhigh`，`gemini-4-carbon` 含 `low`/`medium`/`high`），同时为非 Gemini 模型（含降级默认列表）补齐 `capabilities.reasoning` 与 `capabilities.toolcall`。
-- **路径归一化与认证请求头**：`loader.fetch` 自动将宿主可能发往 `/v1/models/{id}:generateContent` 或 `:streamGenerateContent`（含 `?alt=sse`、自定义子路径与含 `/` 的模型 ID）的请求归一化为 `/v1beta/models/...`，按 `send-codex-headers` 开关保留受认可的客户端 `User-Agent`，并同时附带 `x-goog-api-key` 与 `Authorization: Bearer`。
-- **边界与兼容性**：三个 `/responses` 正文开关（`codex-session-repair`、`portable-responses`、`text-filter`）只作用于 `POST .../responses`，不会改动 Gemini `generateContent` 请求体；`send-codex-headers` 与可配置 `retryAfterSeconds` 同样生效，`response.mjs` 对 HTTP `200`/`400`/`429` JSON 及 HTTP `200` SSE 中的单元素数组错误封套 `[{"error": ...}]`（含假 200 内的 5xx 错误体）保守识别并保留业务错误否决，原生 HTTP 5xx JSON 数组直接透传。专项验证运行 `npm run test:gemini`。
-
-### 0.1.10：会话资源清理与中文功能选项
-
-在 **AgentRouter 提供商编辑页** 的功能开关中配置以下选项，保存后下一次请求读取新值，无需重新登录。它们属于提供商的 `auth.options`，不是「插件 → 选项」里的 `retryAfterSeconds` JSON 配置。
-
-| 功能名称 | 选项键 | 默认值 |
-| --- | --- | --- |
-| 发送前替换本地词表中的文字 | `text-filter` | 开启；无词表时不替换 |
-| 内联发送完整的 Responses 历史 | `portable-responses` | 开启 |
-| 发送 Codex 客户端请求头 | `send-codex-headers` | 开启 |
-| 清理 Codex 会话的旧资源绑定（有损） | `codex-session-repair` | **关闭** |
-
-最后一项按提供的离线修复工具适配为**网关发送前清理**。支持确认提示的宿主会在开启时要求确认；关闭后下一次请求恢复原有处理，在途请求不回滚。此功能与中文选项说明从 0.1.10 起提供；仍使用 0.1.9 的宿主需要升级插件，升级不会自动开启有损清理。
-
-**风险与边界：**
-
-- 只处理 `POST .../responses` 的发送副本：删除 `previous_response_id`，清理已识别历史项中符合原脚本格式的服务端 ID、顶层加密字段，丢弃 compaction、仅引用条目、资源绑定的 reasoning 及仅有加密内容或资源引用的消息。丢弃的压缩/推理状态可能包含不可恢复的上下文，**不是无损修复**。
-- 保留明文聊天内容、助手 `output_text` / `refusal`、`phase`、引用注释、函数/自定义工具的 `call_id`、明文参数、自由文本 `input`、`namespace` 与结果；不递归修改工具数据、业务 ID、附件或未知条目。reasoning 的输入结构要求 ID，因此资源绑定的 reasoning 整项丢弃，不生成缺少 ID 的无效推理项。
-- 清理后没有输入时本地返回 `400 agent_router_session_repair_empty_input`；待清理工具项只有加密/历史引用，或缺少必需的明文数据、工具关联时返回 `400 agent_router_session_repair_opaque_tool`。这两种情况不发送上游请求，也不自动重试。
-- 遵循既有 **4 MiB UTF-8 / Request 副本 2 秒** 检查边界。超限、读取失败、压缩或非 JSON 正文、`/responses/compact`、显式 `conversation` 和未知输入形态不清理；透传不代表修复成功。
-- **不读取或修改客户端 JSONL、SQLite 或缓存，不在网关遍历本地子代理树。** 主会话与子代理的请求只要经过该提供商，分别接受相同开关控制；原工具的离线文件修复职责不被网关替代。不恢复只存在于旧上游资源的内容，也不保证跨资源调用成功。
-- 四个开关相互独立。实际清理或无损内联后设置 `store:false` 并移除失效的长度/摘要头；没有变化时保留原始正文。停用全部请求正文变换需要关闭 `codex-session-repair`、`portable-responses` 和 `text-filter`，认证头与响应诊断仍然工作。
-
-实现见 [session-repair.mjs](<session-repair.mjs>)，专项验证运行 `npm run test:session-repair`。旧宿主或没有 magpie 选项读取接口的 OpenCode 不会自动开启有损清理。
-
-### 0.1.9：可配置 429 等待时间
-
-- 已识别的 429 限流缺省等待 **10 秒**。在主导航 **插件 → 已安装 → agentrouter → 选项** 修改 `retryAfterSeconds` 并保存；这是插件级默认值，账号 metadata 中的同名字段可覆盖它。详见[自定义 429 等待时间](<#自定义-429-等待时间>)。
-- 保留上游明确提供的等待提示，兼容 JSON 和 SSE；限流诊断不自动重试。
-- 原版 magpie 0.1.3906 的冷却下限为 60 秒，小于一分钟的实际倒计时还需要宿主支持；本 npm 包不包含宿主二进制补丁。
-
-### 0.1.8：系统访问令牌接入，移除未通过真实验证的 LinuxDo 登录
-
-- 登录顺序为 **API Key、GitHub、系统访问令牌**；三种方式都可选择国际站 `agentrouter.org` 或国内站 `ps.air-outer.com`，默认国际站。
-- 新增 **系统访问令牌（读取已有 Key）**：询问站点、系统访问令牌、用户 ID 与可选的模型 Key ID，随后只读取该账号已有模型 Key。不请求任何 OAuth 授权接口，不创建、轮换或修改任何 Key。
-- 多把启用 Key 时必须填写站点「令牌」页 ID 列的目标 Key ID，插件按 `GET /api/token/{id}` 只读读取该把；只有一把启用且完整的 Key 时直接使用。不替用户代选、不补页、不重试。
-- **移除 LinuxDo OAuth 登录入口。** 真实验证结论：`connect.linux.do` 授权后回落到站点注册路由 `https://agentrouter.org/oauth/linuxdo`（并非请求里的 `/oauth/linuxdo/magpie` 子路径），站点前端在该路由挂载时立即请求 `/api/oauth/linuxdo`（真实验证记录到 1 次、HTTP 403）并跳转控制台，地址栏不再保留 `code`/`state`，插件侧手动回填在任何兑换请求之前即被拒绝。公开资料没有关于 LinuxDo redirect_uri 匹配语义的说明，站点前端确认该路由为精确匹配且没有任何可抑制自动兑换的标志位。
-- 移除范围包含 LinuxDo 方法、其常量、`/api/status` 的 `linuxdo_client_id` 读取与死代码 `codeOf`；GitHub 登录链路、提问形状与密钥筛选规则不变。
-
-> **本页登录流程适用于 0.1.13。** 下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。0.1.7 曾发布 LinuxDo 登录入口，0.1.8 已将其移除，这不改变 0.1.7 已安装账号保存的数据。
-
-### 0.1.7：站点选择与 LinuxDo 登录
-
-- 登录顺序为 **API Key、GitHub、LinuxDo**；三种方式都可选择国际站 `agentrouter.org` 或国内站 `ps.air-outer.com`，默认国际站。
-- API Key 仍只使用宿主原生的一个密钥输入框，插件仅增加站点选择；保存不代表验证通过。
-- GitHub / LinuxDo 选择站点并填写系统访问令牌（遮蔽输入），随后由用户在浏览器授权、手动回填完整回调 URL，再查找已有模型密钥；**不是免令牌或全自动 OAuth**。
-- 新国内站授权显式保存模型 API 地址；升级保留旧账号的 key、站点、端点及其他设置，不自动迁移旧账号。
-- 仅在已有密钥列表中存在唯一可用候选时保存；缺失、歧义或分页不完整时转为手动 API Key 恢复。不自动创建、轮换密钥或重试，不以空 key 完成 OAuth。
-- 同时包含完整 assistant 历史保留 `output_text` 的修复，以及 Windows Administrator 权限识别修复。loader 仍在缺失模型 key 时于网络请求前拒绝。
-
-> **本节为 0.1.7 发布时的历史记录，当前登录流程见下方安装与登录说明。** 0.1.7 发布时尚未完成真实 LinuxDo OAuth 验证，后续复测发现该流程无法完成，0.1.8 已移除该入口。
-
-### 0.1.5 变更
-
-- JSON 错误诊断增加 **64 KiB / 2 秒** 上限；与请求改写共用不消费原始正文的限量读取模块。请求原有 **4 MiB / 2 秒** 边界不变。
-- 在明确的错误封套内识别有限的限流、繁忙及服务故障；保留业务错误优先级、上游等待头与原有错误类型，不添加重试。
-- SSE 前缀改用增量分行，覆盖 LF、CRLF、CR 及混合换行、跨块 UTF-8；正常内容、未知事件与后续错误仍逐字节透传。
-- 本地文字过滤独立识别 `output_text.logprobs: []`，无论是否开启历史内联；关闭内联时只替换正文，不删 ID 或元数据。
-- 递归错误包络、未知 SSE 数据形状、重复事件字段与 Markdown 分隔符均增加保守保护；重复过滤不再跨越已有标记或破坏代码块边界。
-- 参考 [AgentRouter-Codex-Filter](<https://github.com/alexcarterio/AgentRouter-Codex-Filter>) 的保守诊断思路，保留当前插件形态；不引入其本地代理、仪表盘、自动重试或有损历史降级。
-
-### 0.1.4 变更
-
-- 历史版本改进了系统令牌遮蔽输入和可选签到配置；当前操作请以下文 0.1.13 登录流程为准。
-- 修复完整历史消息含空 `logprobs: []` 时漏掉内联重放的情况，保留工具关联、非空概率数据、引用注释和不透明状态。
-- 无法恢复仅存在于其他上游资源的历史或加密状态；这是范围受限的兼容补充，并非所有跨资源错误的通用解法。
+> 更早版本（0.1.11 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.14**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
 
 ## 快速上手
 
@@ -126,19 +60,19 @@
 
 ```bash
 # 在有 Node.js / npm 的终端查询目标版本；确认可用后再安装
-npm view opencode-agentrouter-auth@0.1.13 version --registry=https://registry.npmjs.org
+npm view opencode-agentrouter-auth@0.1.14 version --registry=https://registry.npmjs.org
 
 # Docker：查询成功后安装，容器名按你的实际部署修改
-docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.13
+docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.14
 
 # 或者，本地 / 原生进程部署
-magpie plugin add npm:opencode-agentrouter-auth@0.1.13
+magpie plugin add npm:opencode-agentrouter-auth@0.1.14
 ```
 
 - Docker 与原生进程命令二选一。安装后用 `magpie plugin list --json`（Docker 中在命令前加 `docker exec magpie`）核对插件，再在面板检查 AgentRouter 的插件选项和登录状态。
 - 如果版本查询返回 `E404`，该版本在所查 registry 尚不可用；不要把源码版本号当成 npm 已发布证明，可改用下方源码安装。若仅宿主安装失败，可运行 `magpie plugin registry` 检查它实际使用的 registry；查询命令不会替你修改宿主设置。
 - 已用本地目录安装的用户，继续更新原目录即可；不要直接再添加一份 npm 插件。先备份并确认宿主如何关联插件路径、认证及选项，再决定是否迁移，避免重复注册或丢失原配置。
-- 固定 `@0.1.13` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
+- 固定 `@0.1.14` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
 - 已通过 npm 安装的用户，升级或降级前须确认当前宿主的**单包替换方式以及认证/选项保留行为**；未确认前暂停操作，不直接重复执行 `plugin add`。旧版本也须经 npm 查询确认存在，不能假设仓库旧版本都已发布。下方[升级/回滚指南](<docs/OPTIMIZATION.md#11-升级与回退>)针对本地包/目录备份，不是已验证的 npm 定点降级流程。
 
 #### Docker 源码安装
@@ -166,9 +100,9 @@ magpie plugin add /path/to/agentrouter-magpie-plugin
 
 ---
 
-### 2. 登录并绑定账号（0.1.13）
+### 2. 登录并绑定账号（0.1.14）
 
-以下流程适用于已加载 0.1.13 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
+以下流程适用于已加载 0.1.14 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
 ```bash
 docker exec -it magpie magpie plugin login agentrouter
 # 非 Docker 环境直接运行：magpie plugin login agentrouter
@@ -391,7 +325,7 @@ AgentRouter 的非 Gemini 模型**不支持** `/v1/chat/completions`：
 - 只处理最多 4 MiB 的 JSON 请求；读取 Request 副本最多 2 秒，支持取消。超限、非 JSON、压缩正文和其他端点不改写。历史内联本身不会发起重试；独立模型校验只在明确错配时复用处理后的同一请求，不因资源错误删减历史再发送。
 - 关闭提供商选项 **内联发送完整的 Responses 历史** 只停用无损内联；本地词表和默认关闭的有损清理独立生效。三个正文选项都关闭才恢复原始正文透传。只有服务端引用、没有完整内联正文的旧会话，不保证仅升级插件就能继续。
 
-以上是 `portable-responses` 的无损兼容边界；默认关闭的 `codex-session-repair` 是另一个有损模式，其删减范围与风险见页首说明。不能把开启清理后请求成功理解为原有上下文已完整恢复。
+以上是 `portable-responses` 的无损兼容边界；默认关闭的 `codex-session-repair` 是另一个有损模式，其删减范围与风险见 [CHANGELOG.md](<CHANGELOG.md>) 与 [docs/OPTIMIZATION.md](<docs/OPTIMIZATION.md>)。不能把开启清理后请求成功理解为原有上下文已完整恢复。
 
 当此错误仍出现，插件返回 `agent_router_resource_mismatch`，保留上游消息与可识别的 trace ID，说明需要完整内联历史或同一上游资源，而不是报成敏感词错误。
 
@@ -688,6 +622,9 @@ npm run test:headers        # 需要 Python 3；仅执行维护脚本的 Python 
 ## 文件
 
 - `index.mjs` — 插件本体（provider + 自定义头 + 余额 + 签到 + GitHub / 系统访问令牌登录）
+- `model-guard.mjs` — 实际模型校验、后缀主名称匹配、响应暂存与有限错配重试（安装时必须一起复制）
+- `model-notice.mjs` — 模型错配与后缀放行非阻塞日志提醒及 `magpie.tag` 标签（安装时必须一起复制）
+- `ui/` — Magpie 提供商编辑页「实际模型校验」面板资源（`model-guard.{html,js,css}`，安装时必须一起复制）
 - `response.mjs` — HTTP / SSE 早期失败识别与有界流透传（安装时必须一起复制）
 - `session-repair.mjs` — 默认关闭的发送前会话资源清理，不修改本地日志或数据库（安装时必须一起复制）
 - `package.json` — 包描述

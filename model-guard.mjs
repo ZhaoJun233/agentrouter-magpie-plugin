@@ -7,6 +7,27 @@ const GEMINI_MODEL_ACTION = /^\/models\/([^/:]+(?:\/[^/:]+)*):(?:generateContent
 const guardTerminalResponses = new WeakSet();
 const normalize = value => typeof value === "string" ? value.trim().replace(/^models\//, "") : "";
 
+export function modelSuffix(requested, actual, modelNames = []) {
+  // Only Google's explicit Gemini namespace is an allowed prefix alias.
+  // Main names come from the provider's catalog, not model-specific rules.
+  // Suffix values themselves have no allowlist: -es, -ps and new ones work.
+  const name = value => {
+    const model = normalize(value).replace(/^google\/(?=gemini-)/, "");
+    return model && !/[\s\p{Cc}\p{Cf}]/u.test(model) ? model : "";
+  };
+  const names = [...new Set(modelNames.map(name).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const main = model => names.find(candidate => model === candidate || model.startsWith(candidate + "-"));
+  const requestedName = name(requested), returned = name(actual);
+  if (!requestedName || !returned) return null;
+  // Without a catalog entry the full requested name is the main-name anchor;
+  // never guess that its last hyphen-delimited word can be removed.
+  const base = main(requestedName) ?? requestedName;
+  if (returned === base) return "";
+  if (!returned.startsWith(base + "-")) return null;
+  const suffix = returned.slice(base.length);
+  return suffix.length > 1 && !suffix.includes("/") ? suffix : null;
+}
+
 export function modelAttemptLimit(value) {
   const parsed = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim()) : value;
   if (typeof parsed !== "number" || !Number.isSafeInteger(parsed)) return DEFAULT_MAX_ATTEMPTS;
@@ -222,6 +243,7 @@ async function inspectResponse(response, protocol, limits) {
 
 export async function fetchWithModelGuard(target, init = {}, {
   enabled = true, maxAttempts = DEFAULT_MAX_ATTEMPTS, maxBytes = MAX_BYTES, timeoutMs = INSPECTION_MS,
+  onMismatch, allowModelSuffixes = false, modelNames = [],
 } = {}) {
   if (!enabled) return fetch(target, init);
   const attemptLimit = modelAttemptLimit(maxAttempts);
@@ -273,8 +295,29 @@ export async function fetchWithModelGuard(target, init = {}, {
       const declaredModels = inspected.upstreamFailure
         ? (inspected.sawOutput ? [...(inspected.models ?? []), ...(inspected.failureModels ?? [])] : [])
         : (inspected.models ?? []);
-      const mismatch = declaredModels.find(model => model !== route.model);
-      if (!mismatch) return inspected.response;
+      const differentModels = [...new Set(declaredModels.filter(model => model !== route.model))];
+      const mismatch = differentModels.find(model => allowModelSuffixes !== true || modelSuffix(route.model, model, modelNames) === null);
+      // Every declaration, including late SSE metadata, must satisfy the rule.
+      // An allowed suffix never overrides a different model seen in this body.
+      if (!mismatch && !differentModels.length) return inspected.response;
+      const allowedSuffix = !mismatch;
+      // Reporting is best effort. A missing, throwing or stalled notification
+      // bridge must not release a rejected answer or delay the next attempt.
+      if (typeof onMismatch === "function") {
+        try {
+          void Promise.resolve(onMismatch({
+            requestedModel: route.model,
+            actualModel: mismatch ?? differentModels[0],
+            actualModels: differentModels,
+            suffix: modelSuffix(route.model, mismatch ?? differentModels[0], modelNames),
+            attempt, maxAttempts: attemptLimit,
+            allowedSuffix,
+            willRetry: !allowedSuffix && !inspected.upstreamFailure && attempt < attemptLimit,
+            upstreamFailure: inspected.upstreamFailure === true,
+          })).catch(() => {});
+        } catch {}
+      }
+      if (allowedSuffix) return inspected.response;
       actualModels.push(mismatch);
       if (inspected.upstreamFailure) return terminal("agentrouter_model_mismatch",
         `AgentRouter 返回了不匹配的模型（请求 ${route.model}，实际 ${mismatch}），随后上游报告错误。已丢弃整条回答并停止，未继续重试。`,

@@ -1,6 +1,6 @@
 {
   "name": "opencode-agentrouter-auth",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "适用于 magpie 和 OpenCode 的 AgentRouter 插件：国际/国内站选择、API Key/GitHub/系统访问令牌登录、自定义请求头、余额与签到、实际模型校验、上游 Gemini Native 自动适配、文字替换、历史内联及可选的 Codex 会话资源清理",
   "type": "module",
   "main": "./index.mjs",
@@ -16,6 +16,7 @@
   "files": [
     "index.mjs",
     "model-guard.mjs",
+    "model-notice.mjs",
     "ui",
     "response.mjs",
     "request.mjs",
@@ -57,6 +58,8 @@
     "options": {
       "retryAfterSeconds": 10,
       "modelGuardEnabled": true,
+      "allowModelSuffixes": false,
+      "modelMismatchNotifications": true,
       "maxModelAttempts": 3
     }
   }

@@ -2,7 +2,14 @@
 
 [使用说明](<README.md>) · [优化设计与兼容边界](<docs/OPTIMIZATION.md>)
 
-本页记录源码行为，当前版本为 **0.1.13**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+本页记录源码行为，当前版本为 **0.1.14**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+
+## 0.1.14 — 2026-12-06
+
+- **允许同模型不同后缀（`allowModelSuffixes`，默认关闭）**：在 [model-guard.mjs](<model-guard.mjs>) 新增通用主名称匹配函数 `modelSuffix(requested, actual, modelNames)`。开启后，插件根据请求 API ID 与提供商模型目录（按最长匹配及连字符边界解析；仅 Gemini `gemini-*` 允许省略 `google/` 命名空间前缀，无目录依据时不猜测裁剪请求名）放行同一主名称的任意非空后缀（如 `-es`、`-ps` 等，不维护后缀白名单）；不同主名称、非 Gemini 前缀、空后缀、包含 `/` 或空白/控制字符的候选仍判定为错配并按原预算重试，SSE 中先声明获准后缀、后声明其他主名称仍会否决整条响应。获准后缀保留原始响应与实际模型字段，不追加重试。
+- **模型错配提醒（`modelMismatchNotifications`，默认开启）**：新增 [model-notice.mjs](<model-notice.mjs>)（`createModelMismatchReporter`），在校验开启且检测到错配重试、终止或获准后缀时，经 `client.tui.showToast`（降级 `client.app.log`）记录请求/实际模型、后缀、尝试次数与后续动作，并通过 `magpie.tag` 在模型旁标注「曾转发后缀 …」「曾转发其他模型」「已放行后缀 …」「已放行同名模型」或「已允许后缀·上游错误」（限制 16 字符；名称清理控制字符并截断 200 字符）；通知接口缺失、抛错或挂起时非阻塞继续执行，且不改变零输出前置错误的保留规则。
+- **面板与包清单同步**：在 `ui/model-guard.{html,js,css}` 保持 PR #24 沙箱兼容（无 `<form>`、使用 `--magpie-line`/`--magpie-red`/`--magpie-card`、`type="button"` 点击及 Enter 键防重复触发保存）的同时新增「允许同一模型的不同后缀」与「模型错配提醒」开关；[package.json](<package.json>) 将 `model-notice.mjs` 加入 `files` 并补充 `magpie.options` 默认值（`allowModelSuffixes: false`、`modelMismatchNotifications: true`），在 [model-guard.test.mjs](<model-guard.test.mjs>) 与 [content-filter.test.mjs](<content-filter.test.mjs>) 增补回归用例。
+- npm 安装示例、当前登录流程与升级指南固定到 0.1.14；README 精简为仅展示近三个版本（0.1.14 / 0.1.13 / 0.1.12）的改动日志，更早历史完整保留在本页。
 
 ## 0.1.13 — 2026-12-04
 
