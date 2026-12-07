@@ -1267,8 +1267,13 @@ async function modelsOf(provider, { auth, signal } = {}) {
       headers: applyHeaders(new Headers(), { ...headersOf(provider, auth), Authorization: `Bearer ${key}` }),
       signal: fetchSignal,
     });
-    const { json } = await jsonOrText(res, { maxBytes: 1024 * 1024 });
-    if (!res.ok) return fellBackModels(`HTTP ${res.status}`);
+    const { json, text } = await jsonOrText(res, { maxBytes: 1024 * 1024 });
+    if (!res.ok) {
+      if (res.status === 401 && /unauthorized\s+client\s+detected/i.test(String(text))) {
+        return fellBackModels("客户端标识被拒（请开启 send-codex-headers 或检查自定义 User-Agent）");
+      }
+      return fellBackModels(`HTTP ${res.status}`);
+    }
     if (!Array.isArray(json?.data)) return fellBackModels("模型列表格式无效");
     const out = {};
     for (const m of json.data) {
@@ -1623,7 +1628,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
           key: "send-codex-headers",
           label: "发送 Codex 客户端请求头",
           description:
-            "AgentRouter 仅接受受认可的客户端标识。开启时附带 Codex CLI 的默认 User-Agent；关闭时不添加该标识，仍发送自行配置的请求头和默认 Accept。",
+            "默认开启（推荐）。AgentRouter 仅接受受认可的客户端标识；关闭后若未自行配置白名单 User-Agent，请求会被站点以 401 unauthorized client detected 拒绝。",
           default: true,
         },
         {

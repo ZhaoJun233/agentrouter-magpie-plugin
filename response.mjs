@@ -8,6 +8,7 @@ const PRELUDE_BYTES = 64 * 1024;
 const PRELUDE_MS = 15_000;
 const DEFAULT_RETRY_AFTER_SECONDS = 10;
 const TOKEN_RATE_LIMIT = /exceeded\s+token\s+rate\s+limit/i;
+const UNAUTHORIZED_CLIENT = /unauthorized\s+client\s+detected/i;
 const TRANSIENT_STATUSES = [429, 500, 502, 503, 504];
 const TRANSIENT_CODES = ["rate_limit_exceeded", "server_error", "overloaded_error", "high_demand"];
 
@@ -315,11 +316,37 @@ async function inspectStream(res, retryAfterSeconds) {
   }
 }
 
+function unauthorizedClientResponse(text, originalHeaders) {
+  let upstream = "";
+  try {
+    const parsed = unwrapErrorEnvelope(JSON.parse(text));
+    const detail = errorDetail(parsed);
+    if (typeof detail?.message === "string" && detail.message.trim()) upstream = detail.message.trim();
+  } catch {
+    upstream = text.trim();
+  }
+  const source = upstream || text.trim();
+  if (!UNAUTHORIZED_CLIENT.test(source)) return null;
+  const headers = changedHeaders(originalHeaders);
+  headers.set("X-Magpie-Sign-In", "kept");
+  return new Response(JSON.stringify({ error: {
+    code: "unauthorized_client",
+    type: "agent_router_unauthorized_client",
+    message: "AgentRouter 拒绝了当前请求的客户端标识（unauthorized client detected），账号密钥本身未失效。请检查 Magpie 中 AgentRouter 的「发送 Codex 客户端请求头（send-codex-headers）」开关是否已开启，或确认自定义 User-Agent 属于受认可的客户端。",
+    upstream: source.slice(0, 500),
+  } }), { status: 400, headers });
+}
+
 export async function explainResponse(res, { retryAfterSeconds } = {}) {
   if (!res) return res;
   const waitSeconds = retrySeconds(retryAfterSeconds);
   const type = res.headers.get("content-type") ?? "";
   if (res.status === 200 && /text\/event-stream/i.test(type)) return inspectStream(res, waitSeconds);
+  if (res.status === 401) {
+    const text = await readCloneText(res, { maxBytes: 64 * 1024, timeoutMs: 2000 });
+    if (text === null) return res;
+    return unauthorizedClientResponse(text, res.headers) ?? res;
+  }
   if (![200, 400, 429].includes(res.status)) return res;
   // JSON success responses can also carry an error envelope. Ordinary successful
   // replies, unknown failures and non-JSON content remain untouched.

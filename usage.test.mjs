@@ -556,3 +556,53 @@ test('usageOf respects host AbortSignal before and during requests', async () =>
     globalThis.fetch = original;
   }
 });
+
+test('401 unauthorized client detected returns 400 with X-Magpie-Sign-In: kept while real 401 passes through', async (t) => {
+  const original = globalThis.fetch;
+  t.after(async () => {
+    globalThis.fetch = original;
+    await AgentRouterAuthPlugin();
+  });
+  const responses = [
+    new Response(JSON.stringify({ error: { message: 'AgentRouter: unauthorized client detected, contact support' } }), {
+      status: 401, headers: { 'content-type': 'application/json' },
+    }),
+    new Response('AgentRouter: unauthorized client detected', {
+      status: 401, headers: { 'content-type': 'text/plain; charset=utf-8' },
+    }),
+    new Response(JSON.stringify({ error: { code: 'invalid_api_key', message: 'bad key' } }), {
+      status: 401, headers: { 'content-type': 'application/json' },
+    }),
+    new Response('AgentRouter: unauthorized client detected', {
+      status: 401, headers: { 'content-type': 'text/plain; charset=utf-8' },
+    }),
+  ];
+  globalThis.fetch = async () => responses.shift();
+  const p = await AgentRouterAuthPlugin({ magpie: { option: () => false } });
+  const loader = await p.auth.loader(async () => ({ key: 'sk-example' }), {});
+
+  const quotaWords =
+    /quota|insufficient|balance|credit|billing|out of budget|budget (exceeded|exhausted)|exceeded|rate.?limit|usage.?limit|limit.?reached|hit your .*limit|too many requests|overloaded|余额|额度|欠费|限流|频率|套餐|用量|上限/i;
+  const signInGone = /sign-in has (?:expired|lapsed)|sign in again/i;
+
+  for (let i = 0; i < 2; i++) {
+    const res = await loader.fetch('https://agentrouter.org/v1/responses', { method: 'POST', body: '{}' });
+    assert.equal(res.status, 400);
+    assert.equal(res.headers.get('x-magpie-sign-in'), 'kept');
+    const body = await res.json();
+    assert.equal(body.error.code, 'unauthorized_client');
+    assert.equal(body.error.type, 'agent_router_unauthorized_client');
+    assert.match(body.error.message, /send-codex-headers/);
+    assert.equal(quotaWords.test(body.error.message), false, 'must not contain quotaWords that trigger failover');
+    assert.equal(signInGone.test(body.error.message), false, 'must not match signInGone');
+  }
+
+  const real401 = await loader.fetch('https://agentrouter.org/v1/responses', { method: 'POST', body: '{}' });
+  assert.equal(real401.status, 401);
+  assert.equal(real401.headers.get('x-magpie-sign-in'), null);
+  assert.deepEqual(await real401.json(), { error: { code: 'invalid_api_key', message: 'bad key' } });
+
+  const listed = await p.provider.models({}, { auth: { key: 'sk-example' } });
+  assert.equal(listed[Symbol.for('magpie.fellBack')], true);
+  assert.match(listed[Symbol.for('magpie.fellBackWhy')], /send-codex-headers/);
+});

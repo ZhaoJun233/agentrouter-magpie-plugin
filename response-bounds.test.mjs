@@ -181,3 +181,13 @@ test('Malformed metadata is unknown data, not a parser exception or an invented 
   assert.equal(res.status, 200);
   assert.equal(await res.text(), text);
 });
+
+test('401 inspection stays bounded at 64 KiB and fails open with untouched response', async () => {
+  const prefix = 'AgentRouter: unauthorized client detected ';
+  const text = prefix + 'x'.repeat(64 * 1024 + 1 - enc.encode(prefix).byteLength);
+  const original = new Response(text, { status: 401, headers: { 'content-type': 'text/plain' } });
+  const result = await explainResponse(original);
+  assert.equal(result, original);
+  assert.equal(result.status, 401);
+  assert.equal(await result.text(), text);
+});
