@@ -8,10 +8,20 @@
 - [安全政策](<SECURITY.md>)：敏感信息处理与私密漏洞报告。
 
 - [优化设计与升级指南](<docs/OPTIMIZATION.md>)：问题背景、与参考项目的取舍、兼容边界、升级/回滚与本地验证。
-- [更新日志](<CHANGELOG.md>)：0.1.16 余额防超时、401 客户端拒接防误标与面板布局稳定化、0.1.15 安全边界加固与 Magpie 协议/模型/Responses 升级、0.1.14 允许同模型不同后缀与错配提醒及更早历史版本的完整记录。
+- [更新日志](<CHANGELOG.md>)：0.1.17 Antigravity（`agy`）请求头预设、Gemini 专用隔离与自定义请求头面板、0.1.16 余额防超时、401 客户端拒接防误标与面板布局稳定化、0.1.15 安全边界加固与 Magpie 协议/模型/Responses 升级及更早历史版本的完整记录。
 - [本地签到说明](<LOCAL-CHECKIN.md>)：独立签到工具的使用与安全边界。
 
 > 仓库源码更新不等于 npm 发布或你的网关已升级。请按升级指南自行验证；不要把真实 Cookie、访问令牌、私有词表或抓包提交到仓库。
+
+### 0.1.17：Antigravity（agy）请求头预设、Gemini 专用覆盖与自定义请求头面板
+
+- **Antigravity（`agy`）与多客户端预设及 Gemini 专用隔离**：新增 [headers.mjs](<headers.mjs>)（[Issue #26](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/26)），默认保持 `headerPreset: "codex"` 与 `geminiHeaderPreset: "inherit"`，支持 `codex`、`agy`、`agy-hub`、`agy-sdk`、`claude-code`、`opencode`、`none` 预设、`geminiHeaderPreset`（仅作用于 Gemini `/v1beta` 请求）、多行/对象 `customHeaders` 与 `geminiCustomHeaders`，以及 `userAgent` / `geminiUserAgent` 简写；非 Codex 预设或自定义 UA 自动抑制默认 `originator: codex_cli_rs`，并拦截 `Authorization`、`Cookie`、`New-Api-User`、`X-Api-Key`、`X-Goog-Api-Key`、`Host` 等保留头。
+- **「自定义请求头」提供商编辑页面板**：新增 [ui/request-headers.html](<ui/request-headers.html>)（及同目录 `request-headers.{js,css}`），可在 Magpie 的 AgentRouter 编辑页直接切换全局/Gemini 预设、快捷填充模板、实时预览、校验保存并保留其余插件选项，支持一键恢复默认。
+- **401 诊断引导与选项示例**：`modelsOf` 与 [response.mjs](<response.mjs>) 的 401 客户端拒接提示同步指向「自定义请求头」面板（保留 `send-codex-headers` 与 `X-Magpie-Sign-In: kept`）；无面板宿主可用以下插件 JSON 选项（或简写 `{ "userAgent": "agy" }`）：
+
+```json
+{ "headerPreset": "codex", "geminiHeaderPreset": "agy", "customHeaders": "", "geminiCustomHeaders": "" }
+```
 
 ### 0.1.16：余额防超时、401 客户端拒接防误标与面板布局稳定化
 
@@ -25,20 +35,7 @@
 - **Magpie 元数据、缓存保护与多协议支持**：补齐 `magpie.{name,icon,summary}` 与 `auth.website`；`modelsOf` 降级时附加 `Symbol.for("magpie.fellBack")` 避免覆写宿主缓存并响应宿主 `signal`；默认声明模型更新为 `gpt-6.2-sol` / `gpt-6.2-astra`（内置 1.05M 上下文、视觉输入与思考强度 `variants`），新增纯 Anthropic 模型识别（`@ai-sdk/anthropic` + `/messages` 注入 `x-api-key`），以及补充 `originator: "codex_cli_rs"` 并保留合法 `codex_cli_rs/*`、`claude-cli/*`、`claude-code/*` 来路 UA。
 - **Responses 压缩/计数路径与工具 Schema 清理**：[request.mjs](<request.mjs>) 新增支持 `/responses/compact` 与 `/responses/input_tokens`（不注入 `store: false`）、保护无 `type` 纯 `{ id }` 引用、支持 `custom_tool_call` / `custom_tool_call_output` / `additional_tools` 内联，并随 `portableResponses` 清理非 `strict` 工具 `parameters.required` 中的悬空字段与空 `required: []`。
 
-### 0.1.14：允许同模型不同后缀与错配提醒
-
-- **允许同一模型的不同后缀（`allowModelSuffixes`，默认关闭）**：在 **AgentRouter 提供商编辑页 → 实际模型校验** 面板勾选 **允许同一模型的不同后缀** 并保存后，对所有模型按主名称与 `-` 连字符边界放行任意非空后缀（如 `-es`、`-ps` 或自定义后缀，不维护后缀白名单）。主名称优先按提供商模型目录最长匹配解析，没有目录依据时直接使用完整请求 ID，不猜测删减末尾词段；仅已知 Gemini `gemini-*` 模型允许省略 `google/` 命名空间前缀。获准后缀保留原始响应与实际模型字段，不追加重试；更换主名称、空后缀、包含 `/`、空白或控制字符的候选，以及同一 SSE 中先返回获准后缀、后出现其他主名称的响应仍会整条丢弃并按预算重试。
-- **模型错配提醒（`modelMismatchNotifications`，默认开启）**：在校验开启时生效，可在同一面板取消勾选或手动关闭。发生错配重试、终止或后缀放行时，通过宿主 `client.tui.showToast`（无该接口时降级到 `client.app.log`）记录请求/实际模型、后缀、尝试次数与后续动作（当前 Magpie 仅写入 `magpie log`，不弹桌面通知），并在支持 `magpie.tag` 时在请求模型旁标注「曾转发后缀 …」「曾转发其他模型」「已放行后缀 …」「已放行同名模型」或「已允许后缀·上游错误」（至多 16 字符；提示内名称清理控制字符并限制 200 字符）。通知桥接缺失、抛错或挂起不会阻塞请求、改变校验结论或泄漏错配输出。
-
-没有面板支持的宿主可通过本插件的 JSON 选项配置（保留已有 `retryAfterSeconds` 等其他选项），保存后重新加载插件：
-
-```json
-{ "modelGuardEnabled": true, "maxModelAttempts": 3, "allowModelSuffixes": false, "modelMismatchNotifications": true }
-```
-
-实现见 [model-guard.mjs](<model-guard.mjs>)、[model-notice.mjs](<model-notice.mjs>) 与 [ui/model-guard.html](<ui/model-guard.html>)，专项验证运行 `npm run test:model-guard`。
-
-> 更早版本（0.1.13 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.16**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
+> 更早版本（0.1.14 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.17**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
 
 ## 快速上手
 
@@ -52,19 +49,19 @@
 
 ```bash
 # 在有 Node.js / npm 的终端查询目标版本；确认可用后再安装
-npm view opencode-agentrouter-auth@0.1.16 version --registry=https://registry.npmjs.org
+npm view opencode-agentrouter-auth@0.1.17 version --registry=https://registry.npmjs.org
 
 # Docker：查询成功后安装，容器名按你的实际部署修改
-docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.16
+docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.17
 
 # 或者，本地 / 原生进程部署
-magpie plugin add npm:opencode-agentrouter-auth@0.1.16
+magpie plugin add npm:opencode-agentrouter-auth@0.1.17
 ```
 
 - Docker 与原生进程命令二选一。安装后用 `magpie plugin list --json`（Docker 中在命令前加 `docker exec magpie`）核对插件，再在面板检查 AgentRouter 的插件选项和登录状态。
 - 如果版本查询返回 `E404`，该版本在所查 registry 尚不可用；不要把源码版本号当成 npm 已发布证明，可改用下方源码安装。若仅宿主安装失败，可运行 `magpie plugin registry` 检查它实际使用的 registry；查询命令不会替你修改宿主设置。
 - 已用本地目录安装的用户，继续更新原目录即可；不要直接再添加一份 npm 插件。先备份并确认宿主如何关联插件路径、认证及选项，再决定是否迁移，避免重复注册或丢失原配置。
-- 固定 `@0.1.16` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
+- 固定 `@0.1.17` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
 - 已通过 npm 安装的用户，升级或降级前须确认当前宿主的**单包替换方式以及认证/选项保留行为**；未确认前暂停操作，不直接重复执行 `plugin add`。旧版本也须经 npm 查询确认存在，不能假设仓库旧版本都已发布。下方[升级/回滚指南](<docs/OPTIMIZATION.md#11-升级与回退>)针对本地包/目录备份，不是已验证的 npm 定点降级流程。
 
 #### Docker 源码安装
@@ -92,9 +89,9 @@ magpie plugin add /path/to/agentrouter-magpie-plugin
 
 ---
 
-### 2. 登录并绑定账号（0.1.16）
+### 2. 登录并绑定账号（0.1.17）
 
-以下流程适用于已加载 0.1.16 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
+以下流程适用于已加载 0.1.17 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
 ```bash
 docker exec -it magpie magpie plugin login agentrouter
 # 非 Docker 环境直接运行：magpie plugin login agentrouter

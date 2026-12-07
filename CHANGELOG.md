@@ -2,7 +2,14 @@
 
 [使用说明](<README.md>) · [优化设计与兼容边界](<docs/OPTIMIZATION.md>)
 
-本页记录源码行为，当前版本为 **0.1.16**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+本页记录源码行为，当前版本为 **0.1.17**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+
+## 0.1.17 — 2026-12-07
+
+- **Antigravity（`agy` / `agy-hub` / `agy-sdk`）与多客户端请求头预设及 Gemini 专用隔离**：新增 [headers.mjs](<headers.mjs>)（[Issue #26](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/26)），在保持默认 `headerPreset: "codex"` 与 `geminiHeaderPreset: "inherit"` 零回归的前提下，支持全局与 Gemini `/v1beta` 专用预设（`codex`、`agy`、`agy-hub`、`agy-sdk`、`claude-code`、`opencode`、`none` 及 `"antigravity"`/`"agy-cli"` 等别名）、多行或对象形式 `customHeaders` / `geminiCustomHeaders`，以及 `userAgent` / `geminiUserAgent` 语法糖与账号级 `metadata.{headerPreset,userAgent,geminiHeaderPreset,geminiHeaders}` 覆盖。切换为非 Codex 预设或非 Codex 自定义 UA 时自动抑制默认的 `originator: codex_cli_rs`（显式配置除外），支持 `Header-Name:` 显式清除前层头，并限制 32 KiB / 64 条 / 单值 2048 字符，拒绝控制字符/CRLF 与 `Authorization`/`Cookie`/`New-Api-User`/`X-Api-Key`/`X-Goog-Api-Key`/`Host` 等保留头。
+- **Magpie「自定义请求头」提供商面板开放编辑**：新增 `ui/request-headers.{html,js,css}`，兼容 `sandbox="allow-scripts"` 与官方主题变量，提供全局与 Gemini 预设下拉选择、快捷填充模板（`agy` / `Codex` / `SDK`）、实时生效预览、保存前保留头与格式校验、保留无关选项增量保存以及一键恢复默认；[package.json](<package.json>) 补齐 `headers.mjs`、双 `provider` 面板声明与插件选项默认值。
+- **兼容与上游实测边界**：`modelsOf` 与 [response.mjs](<response.mjs>) 的 401 客户端拒接提示同步指引至「自定义请求头」面板（继续保持 `send-codex-headers` 与 `X-Magpie-Sign-In: kept`）；如实说明 2026-12-07 实测中 `codex`/`claude-code`/`opencode` 放行，站点 `/api/status` 公告已列出 `antigravity` 但公开测试的 `agy` 候选 UA 暂仍被网关以 `401 unauthorized client detected` 拒接，用户可在面板中直接修改自定义请求头立即适配。
+- **测试与文档同步**：本地通过 **Node.js 489 项、policy 14 项、Python 2 项**回归（新增 [headers.test.mjs](<headers.test.mjs>) 9 项），并在生产环境完成 `0.1.17-dev.1` 试部署复审；npm 安装示例、登录流程与升级指南固定到 0.1.17，README 保持仅展示近三个版本（0.1.17 / 0.1.16 / 0.1.15）的改动日志，更早历史完整保留在本页。
 
 ## 0.1.16 — 2026-12-07
 
