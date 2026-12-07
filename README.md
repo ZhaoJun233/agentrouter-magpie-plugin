@@ -8,10 +8,16 @@
 - [安全政策](<SECURITY.md>)：敏感信息处理与私密漏洞报告。
 
 - [优化设计与升级指南](<docs/OPTIMIZATION.md>)：问题背景、与参考项目的取舍、兼容边界、升级/回滚与本地验证。
-- [更新日志](<CHANGELOG.md>)：0.1.15 安全边界加固与 Magpie 协议/模型/Responses 升级、0.1.14 允许同模型不同后缀与错配提醒、0.1.13 实际模型校验与尝试次数设置及更早历史版本的完整记录。
+- [更新日志](<CHANGELOG.md>)：0.1.16 余额防超时、401 客户端拒接防误标与面板布局稳定化、0.1.15 安全边界加固与 Magpie 协议/模型/Responses 升级、0.1.14 允许同模型不同后缀与错配提醒及更早历史版本的完整记录。
 - [本地签到说明](<LOCAL-CHECKIN.md>)：独立签到工具的使用与安全边界。
 
 > 仓库源码更新不等于 npm 发布或你的网关已升级。请按升级指南自行验证；不要把真实 Cookie、访问令牌、私有词表或抓包提交到仓库。
+
+### 0.1.16：余额防超时、401 客户端拒接防误标与面板布局稳定化
+
+- **余额查询防超时（`context deadline exceeded`）**：[index.mjs](<index.mjs>) 新增独立余额预算（`USAGE_BUDGET_TIMEOUT = 15s`、单步 `6s`、日志聚合 `/api/log/self/stat` `4s`，低于 Magpie 20s 宿主超时上限）并全链路透传 `options?.signal`；存在 API Key 时 `spendOf()` 优先请求 `/v1/dashboard/billing/usage`（~250ms），失败或无 Key 时再回退 `/api/log/self/stat`。
+- **401 客户端拒接防误标过期与连锁切号**：[response.mjs](<response.mjs>) 在 64 KiB / 2s 边界内识别 `401 unauthorized client detected`，转为 HTTP `400` 并附带 `X-Magpie-Sign-In: kept`，防止关闭 `send-codex-headers` 或使用非白名单 `User-Agent` 时导致账号被误标过期（`lapsed`）及连锁切号；真实 `invalid_api_key` 等其他 401 原样透传。[index.mjs](<index.mjs>) 同步强化了 `send-codex-headers` 说明与 `modelsOf` 401 诊断提示。
+- **校验面板首屏稳定与样式优化**：[ui/model-guard.html](<ui/model-guard.html>) 与 [ui/model-guard.css](<ui/model-guard.css>) 默认以开启态绘制（消除首次高度跳变）、融合 `--magpie-card` 背景并收紧行距；若在旧版 Magpie 编辑页仍看到面板与「高级」重叠（上游 `#7570` 宿主 CSS 问题），请将 Magpie 升级至 `2026-12-02` 之后版本。
 
 ### 0.1.15：安全边界加固与 Magpie 协议/模型/Responses 升级
 
@@ -32,22 +38,7 @@
 
 实现见 [model-guard.mjs](<model-guard.mjs>)、[model-notice.mjs](<model-notice.mjs>) 与 [ui/model-guard.html](<ui/model-guard.html>)，专项验证运行 `npm run test:model-guard`。
 
-### 0.1.13：实际模型校验与尝试次数设置（PR #24）
-
-上游可能把请求的模型路由到其他模型。例如请求 `gemini-4-carbon`，响应 `modelVersion` 却是 `3.1-flash-lite-05-2026`。0.1.13 起默认开启校验：成功响应明确报告其他模型时，整条丢弃，再发送同一份已处理请求；只有匹配的回答才交给客户端。
-
-在 **AgentRouter 提供商编辑页 → 实际模型校验** 面板中设置 **校验实际返回模型**。开启后显示 **最多请求次数** 数字框，关闭时隐藏，修改后点击 **保存设置**。次数包含首次请求，**最小 2、默认 3**；3 只是初始值，不是可填写的上限，可以设为 5、10 等更大的整数。默认 3 次表示首次请求加最多 2 次重试；任意一次匹配即返回，连续错配达到设定次数则返回 HTTP 400、`agentrouter_model_mismatch`、请求模型、各次实际模型和尝试次数，并停止插件重试。
-
-面板使用 Magpie 官方的 `magpie.panels` 与本插件选项桥接接口。原生 `auth.options` 仅支持布尔开关，因此数字框、校验开关、后缀放行与提醒开关在同一面板保存。`modelGuardEnabled: false` 关闭校验；数字框拒绝小于 2 或非整数的输入，手动编辑 JSON 时小于 2 的整数按 2 处理、无效值回退到 3。
-
-- **模型依据**：默认仅比较 API ID，去除首尾空白和开头的 `models/`，不进行别名、日期版本或模糊匹配（开启 `allowModelSuffixes` 后改按同主名称规则匹配）。Gemini Native 检查 URL 中的请求模型与响应 `modelVersion`；Responses / Chat 检查请求 `model` 与响应 `model` / `response.model`；Anthropic Messages 检查响应 `model` / `message_start.message.model`。不扫描回答正文或工具参数中的同名字段。
-- **显示延迟**：为发现末尾才报告的实际模型，开启时先完整暂存 HTTP 200 的 JSON / SSE，校验后再交付，流式回答会等生成结束才显示。暂存后的字节与应用响应头保留，移除失效的 `content-length`、`content-encoding`、`transfer-encoding`。关闭校验恢复原有流式路径。
-- **失败边界**：缺少可识别模型字段时无法判断，保留响应；编码、非 JSON 请求或畸形 URL 等无法识别请求模型时透传。错误响应不因模型校验追加重试；若在零输出前置元数据（如空 `response.created`）后即遇到 `response.failed` / 错误事件，保留上游限流或业务错误并交由 `response.mjs` 诊断；若已出现错配输出或有效工具调用后才出现上游错误，整条丢弃并直接返回终态 400（不经 `response.mjs` 二次改写）。取消后不开始下一次尝试。每次响应检查或请求流暂存上限为 **64 MiB / 10 分钟**，超限、超时或读取失败时返回 400，不放行部分回答。
-- **重复请求影响**：错配重试仍可能重复计费，或重复执行上游内置工具；丢弃客户端可见的工具调用不能撤回服务端已经执行的动作。重试复用相同的已处理正文、认证头和取消信号，不删历史、不切账号、不降级模型。400 用来停止插件预算内的尝试，不能禁止宿主或客户端另行发起请求。模型字段只是服务商的声明，不能证明实际运行的模型身份。
-
-该功能为既有“不新增自动重试”边界确立了明确的模型错配例外，不会将普通限流、业务错误或网络失败变成新的重试入口。
-
-> 更早版本（0.1.12 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.15**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
+> 更早版本（0.1.13 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.16**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
 
 ## 快速上手
 
@@ -61,19 +52,19 @@
 
 ```bash
 # 在有 Node.js / npm 的终端查询目标版本；确认可用后再安装
-npm view opencode-agentrouter-auth@0.1.15 version --registry=https://registry.npmjs.org
+npm view opencode-agentrouter-auth@0.1.16 version --registry=https://registry.npmjs.org
 
 # Docker：查询成功后安装，容器名按你的实际部署修改
-docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.15
+docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.16
 
 # 或者，本地 / 原生进程部署
-magpie plugin add npm:opencode-agentrouter-auth@0.1.15
+magpie plugin add npm:opencode-agentrouter-auth@0.1.16
 ```
 
 - Docker 与原生进程命令二选一。安装后用 `magpie plugin list --json`（Docker 中在命令前加 `docker exec magpie`）核对插件，再在面板检查 AgentRouter 的插件选项和登录状态。
 - 如果版本查询返回 `E404`，该版本在所查 registry 尚不可用；不要把源码版本号当成 npm 已发布证明，可改用下方源码安装。若仅宿主安装失败，可运行 `magpie plugin registry` 检查它实际使用的 registry；查询命令不会替你修改宿主设置。
 - 已用本地目录安装的用户，继续更新原目录即可；不要直接再添加一份 npm 插件。先备份并确认宿主如何关联插件路径、认证及选项，再决定是否迁移，避免重复注册或丢失原配置。
-- 固定 `@0.1.15` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
+- 固定 `@0.1.16` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
 - 已通过 npm 安装的用户，升级或降级前须确认当前宿主的**单包替换方式以及认证/选项保留行为**；未确认前暂停操作，不直接重复执行 `plugin add`。旧版本也须经 npm 查询确认存在，不能假设仓库旧版本都已发布。下方[升级/回滚指南](<docs/OPTIMIZATION.md#11-升级与回退>)针对本地包/目录备份，不是已验证的 npm 定点降级流程。
 
 #### Docker 源码安装
@@ -101,9 +92,9 @@ magpie plugin add /path/to/agentrouter-magpie-plugin
 
 ---
 
-### 2. 登录并绑定账号（0.1.15）
+### 2. 登录并绑定账号（0.1.16）
 
-以下流程适用于已加载 0.1.15 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
+以下流程适用于已加载 0.1.16 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
 ```bash
 docker exec -it magpie magpie plugin login agentrouter
 # 非 Docker 环境直接运行：magpie plugin login agentrouter

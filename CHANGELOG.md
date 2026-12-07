@@ -2,7 +2,14 @@
 
 [使用说明](<README.md>) · [优化设计与兼容边界](<docs/OPTIMIZATION.md>)
 
-本页记录源码行为，当前版本为 **0.1.15**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+本页记录源码行为，当前版本为 **0.1.16**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+
+## 0.1.16 — 2026-12-07
+
+- **余额查询防超时（`context deadline exceeded`）**：[index.mjs](<index.mjs>) 新增独立于模型请求的余额超时预算（`USAGE_BUDGET_TIMEOUT = 15s`、单步 `USAGE_STEP_TIMEOUT = 6s`、日志聚合 `USAGE_STAT_TIMEOUT = 4s`，严格低于 Magpie 20s 宿主超时上限），并在 `usageOf(getAuth, provider, options)` 全链路通过 `AbortSignal.any` 透传宿主 `options?.signal`；调整 `spendOf()` 回退顺序，在存在 API Key 时优先请求轻量的 `/v1/dashboard/billing/usage`（~250ms），失败或无 Key 时再回退 `/api/log/self/stat`（避免大消耗账号全表聚合耗时 21–30s+ 击穿宿主超时）。
+- **401 客户端标识拒接防误标过期与连锁切号**：[response.mjs](<response.mjs>) 新增有界（64 KiB / 2s）401 识别，仅当响应正文包含 `unauthorized client detected`（兼容 JSON 与纯文本）时转为 HTTP `400`（`code: "unauthorized_client"`、`type: "agent_router_unauthorized_client"`）并附带 Magpie 官方协议头 `X-Magpie-Sign-In: kept`，避免关闭 `send-codex-headers` 或使用非白名单 `User-Agent` 时触发 Magpie 把全部正常账号标为已过期（`lapsed`）并连锁切号；真实 `invalid_api_key` 等其他 401 及超界响应仍保持原样透传。[index.mjs](<index.mjs>) 同步在 `modelsOf` 的 401 降级原因与 `send-codex-headers` 开关说明中明示该风险。
+- **实际模型校验面板首屏稳定与样式优化**：[ui/model-guard.html](<ui/model-guard.html>) 默认以开启态绘制（移除子配置行初始 `hidden` 跳变），[ui/model-guard.css](<ui/model-guard.css>) 改为 `--magpie-card` + 透明 `body` 背景并收紧垂直间距（注：旧版 Magpie 弹窗中面板与「高级」区域重叠属于上游 `#7570` 宿主 CSS 缺陷，需将 Magpie 客户端升级至 `2026-12-02` 之后版本）。
+- **测试与文档同步**：本地通过 **Node.js 480 项、policy 14 项、Python 2 项**回归，并在生产环境完成 `0.1.16-dev.1` 与 `0.1.16-dev.2` 试部署复审；npm 安装示例、登录流程与升级指南固定到 0.1.16，README 保持仅展示近三个版本（0.1.16 / 0.1.15 / 0.1.14）的改动日志，更早历史完整保留在本页。
 
 ## 0.1.15 — 2026-12-06
 

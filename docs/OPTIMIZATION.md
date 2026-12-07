@@ -1,14 +1,16 @@
-# 0.1.15 优化与兼容边界
+# 0.1.16 优化与兼容边界
 
 [使用说明](<../README.md>) · [版本记录](<../CHANGELOG.md>) · [MIT 许可](<../LICENSE>)
 
-本文说明 **0.1.15** 的控制面与本地文件安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据升级及 `/responses/compact` 与工具 Schema 清理，0.1.14 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.1.15，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
+本文说明 **0.1.16** 的余额查询超时预算与回退优化、401 `unauthorized client detected` 防误标过期与面板首屏稳定化，0.1.15 的控制面与本地文件安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据升级及 `/responses/compact` 与工具 Schema 清理，0.1.14 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.1.16，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
+
+0.1.16 解决两类线上高频问题并优化面板首屏表现：（1）将余额查询与普通模型请求超时的 30s 上限解耦，设立 `USAGE_BUDGET_TIMEOUT = 15s`、`USAGE_STEP_TIMEOUT = 6s`、`USAGE_STAT_TIMEOUT = 4s`（严格低于 Magpie 20s 宿主超时上限），全链路通过 `AbortSignal.any` 透传 `options?.signal`，并在存在 API Key 时优先请求轻量的 `/v1/dashboard/billing/usage`、失败或无 Key 时再回退 `/api/log/self/stat`，解决 WAF 拦截 `/api/user/self` 后慢统计接口导致 `context deadline exceeded` 的问题；（2）在 [response.mjs](<../response.mjs>) 以 64 KiB / 2s 有界读取识别 `401 unauthorized client detected`，转为 HTTP `400` 并附带 `X-Magpie-Sign-In: kept`，防止关闭 `send-codex-headers` 或使用非白名单 `User-Agent` 时导致 Magpie 误把全部正常账号标为过期并连锁切号（同时在 `modelsOf` 与开关说明明示该风险）；（3）默认以开启态绘制 `ui/model-guard.html` 消除高度跳变，并与 `--magpie-card` 卡片背景融合，同时指出旧版弹窗重叠属于 Magpie 上游 `#7570` 宿主 CSS 问题。
 
 0.1.15 在仓库安全审查与生态对标基础上实施三项核心加固与兼容性升级：（1）修复 `pr-policy.cjs` 多层 HTML 注释循环剥离、`local-checkin.mjs` 描述符优先打开消除 TOCTOU 竞态，以及 `index.mjs` 控制面/目录 `redirect: "error"`、错误回显收敛、`jsonOrText` 有界读取、URL 安全校验与保留头过滤；（2）补齐 `package.json` `magpie.{name,icon,summary}` 与 `auth.website`，为 `modelsOf` 兜底列表附加 `Symbol.for("magpie.fellBack")` 保护宿主缓存并接入 `signal`，更新 `gpt-6.2-sol`/`gpt-6.2-astra` 元数据、支持 `@ai-sdk/anthropic` 纯 Anthropic 模型及合法 Codex/Claude UA 透传；（3）在 [request.mjs](<../request.mjs>) 扩展 `/responses/compact` 与 `/responses/input_tokens` 兼容、无 `type` 纯 `{ id }` 引用保护、`custom_tool_call`/`additional_tools` 内联，以及随 `portableResponses` 启用的保守 `patchToolSchemas` 清理。
 
 0.1.14 在实际模型校验中新增默认关闭的 `allowModelSuffixes` 开关与 `modelSuffix` 主名称匹配，以及默认开启的 `modelMismatchNotifications`（[model-notice.mjs](<../model-notice.mjs>)）日志与 `magpie.tag` 提醒。开启后缀放行时仅按提供商模型目录最长匹配或完整请求 ID 的 `-` 边界放行任意非空后缀（仅 `gemini-*` 允许省略 `google/` 前缀），保留原始响应并不追加重试；通知桥接全程非阻塞，不影响校验结论与零输出错误保留边界。细节见下文第 10 节和 [使用说明](<../README.md#0114允许同模型不同后缀与错配提醒>)。
 
-0.1.13 新增默认开启的**实际模型校验**（[PR #24](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/pull/24) / [Issue #23](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/23)），为原有“不自动重试”约定确立了明确的模型错配例外。`modelGuardEnabled` 默认开启，`maxModelAttempts` 是包含首次请求的总次数，最小 2、默认 3；3 不是设置上限。该变化会完整暂存成功 JSON / SSE 后再交付，延后流式显示，并可能因重复请求增加计费或重复上游内置工具动作。关闭校验恢复原有流式路径。细节见下文第 10 节和 [使用说明](<../README.md#0113实际模型校验与尝试次数设置pr-24>)。
+0.1.13 新增默认开启的**实际模型校验**（[PR #24](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/pull/24) / [Issue #23](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/23)），为原有“不自动重试”约定确立了明确的模型错配例外。`modelGuardEnabled` 默认开启，`maxModelAttempts` 是包含首次请求的总次数，最小 2、默认 3；3 不是设置上限。该变化会完整暂存成功 JSON / SSE 后再交付，延后流式显示，并可能因重复请求增加计费或重复上游内置工具动作。关闭校验恢复原有流式路径。细节见下文第 10 节和 [CHANGELOG](<../CHANGELOG.md#0113--2026-12-04>)。
 
 0.1.12 在 `signIn()`、`balance()` 与 `usageOf()` 中排除 `/api/user/login` 占位 `quota === 0 && used_quota === 0` 导致的 `$0.00 / $0.00` 误覆写，在已确认 WAF 拦截时保留 `blocked` 原因并直接回退 `spendOf()`，并在非 WAF 场景且登录返回 `Set-Cookie: session=...` 时补查一次 `/api/user/self`（不发送空/过期 `Authorization` 头）。
 
@@ -267,11 +269,12 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
 
 ## 11. 升级与回退
 
-1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.1.15 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
+1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.1.16 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
 2. 在受保护的位置备份当前插件版本、私有词表及宿主管理的配置；不要将凭据备份加入公开仓库。
 3. 使用已核验的完整本地包或完整插件目录升级，不能只覆盖入口文件。[body-inspection.mjs](<../body-inspection.mjs>) 与 0.1.10 新增的 [session-repair.mjs](<../session-repair.mjs>) 是运行时必需模块；0.1.13 起必需 [model-guard.mjs](<../model-guard.mjs>) 及 `ui/` 面板文件，0.1.14 起还必需 [model-notice.mjs](<../model-notice.mjs>)，漏带会导致加载或面板失败。
 4. 无需迁移认证字段或环境变量；升级前后核对旧 key、site 和其他设置不变，不必重新登录。新增有损开关默认关闭，旧开关值不改写。重新加载插件，让运行中的 loader 使用新源码与规则快照。先确认独立开关组合符合自己的使用意图。
 5. 如只需停用正文变换，可关闭三个正文选项；这不会停用响应诊断。需要完整回退时，恢复此前验证过的完整版本并重新加载，不混用新旧模块。
+   回退到 0.1.15 会失去余额查询 15s 预算与 billing 优先回退（在 WAF 场景下可能再次触发 Magpie 20s `context deadline exceeded`）、401 `unauthorized client detected` 防误标账号过期（`X-Magpie-Sign-In: kept`）保护及面板首屏布局稳定优化。
    回退到 0.1.14 会失去控制面重定向/回显与本地文件竞态安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据以及 `/responses/compact`、`patchToolSchemas` 等兼容改进。
    回退到 0.1.13 会失去 `allowModelSuffixes` 同模型后缀放行与 `modelMismatchNotifications` / [model-notice.mjs](<../model-notice.mjs>) 提醒标注。
    回退到 0.1.12 会失去实际模型校验（[model-guard.mjs](<../model-guard.mjs>)）与 Magpie 提供商编辑页校验面板（`ui/`）。
@@ -294,6 +297,8 @@ npm pack --dry-run
 ```
 
 Python 命令仅执行维护脚本的测试部分，不调用 Docker。这些回归不需要真实账号或凭据；不要用真实登录或生产请求替代合成回归。
+
+0.1.16 发布准备在 Windows、Node.js v24.22.1、Python 3.13.12 上完成 **Node.js 480 项、policy 14 项、Python 2 项**本地回归；打包预检为 21 个文件，不包含测试文件、私有词表、凭据或会话记录，并已在生产环境完成 `0.1.16-dev.1` 与 `0.1.16-dev.2` 试部署复审。
 
 0.1.15 发布准备在 Windows、Node.js v24.22.1、Python 3.13.12 上完成 **Node.js 475 项、policy 14 项、Python 2 项**本地回归；打包预检为 21 个文件，不包含测试文件、私有词表、凭据或会话记录，并已在生产环境完成 `0.1.15-dev.1` 试部署复审。
 
