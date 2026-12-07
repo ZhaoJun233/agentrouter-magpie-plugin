@@ -16,17 +16,17 @@
           <span class="control-title">校验实际返回模型</span>
           <span class="control-description" id="model-guard-description">开启后先完整接收并校验回答，不符合下方放行规则时丢弃并重新请求。</span>
         </span>
-        <input id="model-guard-enabled" type="checkbox" role="switch" aria-describedby="model-guard-description" aria-controls="model-guard-attempts-row model-suffix-row model-notice-row">
+        <input id="model-guard-enabled" type="checkbox" role="switch" checked aria-describedby="model-guard-description" aria-controls="model-guard-attempts-row model-suffix-row model-notice-row">
       </label>
 
-      <div id="model-guard-attempts-row" class="attempts-row" hidden>
+      <div id="model-guard-attempts-row" class="attempts-row">
         <label class="control-title" for="max-model-attempts">最多请求次数</label>
         <input id="max-model-attempts" name="maxModelAttempts" type="number" min="2" step="1" inputmode="numeric" value="3" aria-describedby="attempts-help attempts-summary" disabled>
         <p id="attempts-help" class="control-description">最小 2，默认 3；也可填写 5、10 等更大的整数。次数包含首次请求，匹配后立即返回。</p>
         <p id="attempts-summary" class="control-description"></p>
       </div>
 
-      <label id="model-suffix-row" class="switch-row notice-row" for="model-suffix-enabled" hidden>
+      <label id="model-suffix-row" class="switch-row notice-row" for="model-suffix-enabled">
         <span>
           <span class="control-title">允许同一模型的不同后缀</span>
           <span class="control-description" id="model-suffix-description">默认关闭，适用于所有模型。开启后只比较模型主名称，-es、-ps 或任何其他后缀都可放行；更换模型主名称仍拦截。</span>
@@ -34,7 +34,7 @@
         <input id="model-suffix-enabled" type="checkbox" role="switch" aria-describedby="model-suffix-description">
       </label>
 
-      <label id="model-notice-row" class="switch-row notice-row" for="model-notice-enabled" hidden>
+      <label id="model-notice-row" class="switch-row notice-row" for="model-notice-enabled">
         <span>
           <span class="control-title">模型错配提醒</span>
           <span class="control-description" id="model-notice-description">记录请求与实际模型，并在模型旁标注“曾转发”或“已放行后缀”。详细信息可用 magpie log 查看；当前 Magpie 不会弹出系统通知。</span>

@@ -263,7 +263,7 @@ test('Any other refusal is passed through untouched', async () => {
   }
 });
 
-async function readUsage(auth, responses, provider = {}) {
+async function readUsage(auth, responses, provider = {}, options = undefined) {
   const original = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, init) => {
@@ -273,7 +273,7 @@ async function readUsage(auth, responses, provider = {}) {
     return response;
   };
   try {
-    return { usage: await plugin.auth.usage(async () => auth, provider), calls };
+    return { usage: await plugin.auth.usage(async () => auth, provider, options), calls };
   } finally {
     globalThis.fetch = original;
   }
@@ -292,25 +292,37 @@ test('Cookie-only account reads remaining balance and real consumption', async (
   assert.equal(usage.windows[0].used, 25);
 });
 
-test('WAF-blocked balance falls back to account consumption without inventing remaining quota', async () => {
+test('WAF-blocked balance prefers fast key billing usage and supports stat fallback without key', async () => {
   const { usage, calls } = await readUsage(
     { key: 'sk-example', metadata: { cookie: 'session=example', userId: '123' } },
-    [new Response('<!doctype html><html>captcha</html>'), json({ success: true, data: { quota: 4500000 } })],
+    [new Response('<!doctype html><html>captcha</html>'), json({ total_usage: 900 })],
   );
-  assert.ok(calls[1].url.endsWith('/api/log/self/stat'));
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].url.endsWith('/v1/dashboard/billing/usage'));
   assert.match(usage.error, /累计消耗 \$9\.00/);
   assert.match(usage.error, /剩余额度未知/);
   assert.equal(usage.balance, undefined);
   assert.deepEqual(usage.windows, []);
+
+  const cookieOnly = await readUsage(
+    { metadata: { cookie: 'session=example', userId: '123' } },
+    [new Response('<!doctype html><html>captcha</html>'), json({ success: true, data: { quota: 4500000 } })],
+  );
+  assert.equal(cookieOnly.calls.length, 2);
+  assert.ok(cookieOnly.calls[1].url.endsWith('/api/log/self/stat'));
+  assert.match(cookieOnly.usage.error, /累计消耗 \$9\.00/);
+  assert.equal(cookieOnly.usage.balance, undefined);
+  assert.deepEqual(cookieOnly.usage.windows, []);
 });
 
 test('Missing quota fields are not zero balance; key usage is converted from cents', async () => {
   const { usage, calls } = await readUsage(
     { key: 'sk-example', metadata: { accessToken: 'example', userId: '123', endpoint: 'https://relay.example' } },
-    [json({ success: true, data: {} }), json({ success: false }), json({ total_usage: 12345.67 })],
+    [json({ success: true, data: {} }), json({ total_usage: 12345.67 })],
   );
-  assert.equal(calls[2].url, 'https://relay.example/v1/dashboard/billing/usage');
-  assert.equal(calls[2].headers.Authorization, 'Bearer sk-example');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, 'https://relay.example/v1/dashboard/billing/usage');
+  assert.equal(calls[1].headers.Authorization, 'Bearer sk-example');
   assert.match(usage.error, /累计消耗 \$123\.46/);
   assert.equal(usage.balance, undefined);
 });
@@ -343,10 +355,12 @@ test('Password login supplies balance when user read is blocked', async () => {
 });
 
 test('Malformed account and billing amounts stay unknown', async () => {
-  const { usage } = await readUsage(
+  const { usage, calls } = await readUsage(
     { key: 'sk-example', metadata: { cookie: 'session=example', userId: '123' } },
-    [json({ success: true, data: { quota: null, used_quota: 1 } }), json({ data: { quota: null } }), json({ total_usage: -1 })],
+    [json({ success: true, data: { quota: null, used_quota: 1 } }), json({ total_usage: -1 }), json({ data: { quota: null } })],
   );
+  assert.ok(calls[1].url.endsWith('/v1/dashboard/billing/usage'));
+  assert.ok(calls[2].url.endsWith('/api/log/self/stat'));
   assert.match(usage.error, /没有返回额度字段/);
   assert.equal(usage.balance, undefined);
 });
@@ -481,4 +495,64 @@ test('Positive balance with zero spend from password login remains valid', async
   assert.equal(usage.balance, '$100.00');
   assert.equal(usage.plan, 'fresh_user');
   assert.equal(usage.windows[0].display, '$100.00 / $100.00');
+});
+
+test('Usage timeouts stay strictly under Magpie 20s allowance deadline', () => {
+  assert.ok(_internal.USAGE_BUDGET_TIMEOUT < 20_000);
+  assert.ok(_internal.USAGE_STEP_TIMEOUT < _internal.USAGE_BUDGET_TIMEOUT);
+  assert.ok(_internal.USAGE_STAT_TIMEOUT <= _internal.USAGE_STEP_TIMEOUT);
+});
+
+test('WAF-blocked balance falls back to /api/log/self/stat when billing endpoint fails', async () => {
+  const { usage, calls } = await readUsage(
+    { key: 'sk-example', metadata: { accessToken: 'example', userId: '123' } },
+    [
+      new Response('<!doctype html><html>waf</html>'),
+      new Response('billing error', { status: 500 }),
+      json({ success: true, data: { quota: 6000000 } }),
+    ],
+  );
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0].url.endsWith('/api/user/self'));
+  assert.ok(calls[1].url.endsWith('/v1/dashboard/billing/usage'));
+  assert.ok(calls[2].url.endsWith('/api/log/self/stat'));
+  assert.match(usage.error, /累计消耗 \$12\.00/);
+  assert.match(usage.error, /滑动验证码拦截/);
+});
+
+test('usageOf respects host AbortSignal before and during requests', async () => {
+  const preAborted = new AbortController();
+  preAborted.abort('cancelled');
+  const first = await readUsage(
+    { key: 'sk-example', metadata: { accessToken: 'example', userId: '123' } },
+    [],
+    {},
+    { signal: preAborted.signal },
+  );
+  assert.equal(first.calls.length, 0);
+  assert.match(first.usage.error, /已取消/);
+
+  const original = globalThis.fetch;
+  const inFlightController = new AbortController();
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), signal: init?.signal });
+    inFlightController.abort('host timeout');
+    assert.equal(init?.signal?.aborted, true, 'in-flight fetch signal must abort immediately');
+    throw new DOMException('Aborted', 'AbortError');
+  };
+  try {
+    const res = await plugin.auth.usage(
+      async () => ({
+        key: 'sk-example',
+        metadata: { accessToken: 'example', userId: '123', username: 'u', password: 'p' },
+      }),
+      {},
+      { signal: inFlightController.signal },
+    );
+    assert.equal(seen.length, 1, 'must not issue signIn or spendOf calls after host abort');
+    assert.match(res.error, /已取消/);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

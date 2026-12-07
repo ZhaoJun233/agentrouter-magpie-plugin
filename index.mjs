@@ -142,6 +142,9 @@ let codexHeaders = () => true;
 
 const REQUEST_TIMEOUT = 30_000;
 const CHECKIN_TIMEOUT = 25_000;
+const USAGE_BUDGET_TIMEOUT = 15_000;
+const USAGE_STEP_TIMEOUT = 6_000;
+const USAGE_STAT_TIMEOUT = 4_000;
 
 const siteOf = (id) => SITES[id] ?? SITES.org;
 
@@ -167,6 +170,11 @@ const ACCESS_TOKEN_PROMPT = {
 
 function withTimeout(ms) {
   return AbortSignal.timeout(ms);
+}
+
+function composeSignal(timeoutMs, outerSignal) {
+  const timeout = withTimeout(timeoutMs);
+  return outerSignal ? AbortSignal.any([timeout, outerSignal]) : timeout;
 }
 
 // parseHeaders turns the one-header-per-line text an account keeps into an
@@ -799,10 +807,11 @@ async function storedKeyOf(base, token, id, keyId) {
 // It answers {ok, checkedIn?, balance?, name?, session?, userId?, why?}. The
 // caller decides whether a false `ok` is the account's to fix (wrong password)
 // or nobody's (the site is down), so the reasons stay distinguishable here.
-async function signIn(provider, auth) {
+async function signIn(provider, auth, { signal, timeoutMs = REQUEST_TIMEOUT } = {}) {
   const user = String(meta(auth, "username") ?? "").trim();
   const pass = String(meta(auth, "password") ?? "");
   if (!user || !pass) return { ok: false, why: "no-password" };
+  if (signal?.aborted) return { ok: false, why: "unreachable" };
   const h = headersOf(provider, auth);
   h["Content-Type"] = "application/json";
   delete h.Authorization;
@@ -813,7 +822,7 @@ async function signIn(provider, auth) {
       redirect: "error",
       headers: h,
       body: JSON.stringify({ username: user, password: pass }),
-      signal: withTimeout(REQUEST_TIMEOUT),
+      signal: composeSignal(timeoutMs, signal),
     });
   } catch {
     return { ok: false, why: "unreachable" };
@@ -862,14 +871,15 @@ async function signIn(provider, auth) {
 
 // Try the read-only user endpoint first, then password sign-in. Preserve
 // the failure reason when neither returns a complete quota record.
-async function balance(provider, auth) {
-  const viaToken = await balanceByToken(provider, auth);
+async function balance(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT } = {}) {
+  const viaToken = await balanceByToken(provider, auth, { signal, timeoutMs });
   if (viaToken.ok) return viaToken;
-  const viaLogin = await signIn(provider, auth);
+  if (signal?.aborted) return viaToken;
+  const viaLogin = await signIn(provider, auth, { signal, timeoutMs });
   if (viaLogin.ok && viaLogin.balance) return { ok: true, balance: viaLogin.balance };
   if (viaLogin.ok) {
     if (viaToken.blocked) return { ...viaToken, loginNoQuota: true };
-    if (viaLogin.session) {
+    if (viaLogin.session && !signal?.aborted) {
       const sessionAuth = {
         metadata: {
           site: meta(auth, "site"),
@@ -879,7 +889,7 @@ async function balance(provider, auth) {
           userId: viaLogin.userId || userId(auth),
         },
       };
-      const viaSession = await balanceByToken(provider, sessionAuth);
+      const viaSession = await balanceByToken(provider, sessionAuth, { signal, timeoutMs });
       if (viaSession.ok) return viaSession;
       if (viaSession.blocked) return { ...viaSession, loginNoQuota: true };
     }
@@ -895,13 +905,14 @@ async function balance(provider, auth) {
 }
 
 // Read /api/user/self with either an access token or a browser session.
-async function balanceByToken(provider, auth) {
+async function balanceByToken(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT } = {}) {
   if (!userToken(auth) && !parseCookies(cookieText(auth))) return { ok: false, why: "no-token" };
+  if (signal?.aborted) return { ok: false, why: "unreachable" };
   try {
     const res = await fetch(`${siteBase(provider, auth)}/api/user/self`, {
       redirect: "error",
       headers: userHeaders(provider, auth),
-      signal: withTimeout(REQUEST_TIMEOUT),
+      signal: composeSignal(timeoutMs, signal),
     });
     const { json, text } = await jsonOrText(res);
     // New API answers 200 with success:false for a token it refuses, so the
@@ -933,35 +944,45 @@ async function balanceByToken(provider, auth) {
 }
 
 // These endpoints report cumulative consumption, never remaining credit.
-async function spendOf(provider, auth) {
+// Prefer the lightweight API key billing endpoint first; /api/log/self/stat can
+// take 20-30s+ on high-volume accounts and exceed Magpie's 20s usage deadline.
+async function spendOf(provider, auth, { signal } = {}) {
+  if (signal?.aborted) return { ok: false };
   const rate = quotaRate(provider);
   const reads = [];
-  if (userToken(auth) || parseCookies(cookieText(auth))) {
-    reads.push({
-      url: `${siteBase(provider, auth)}/api/log/self/stat`,
-      headers: userHeaders(provider, auth),
-      field: "quota",
-      divisor: rate,
-    });
-  }
   if (apiKey(auth)) {
     reads.push({
       url: `${apiBase(provider, auth)}/dashboard/billing/usage`,
       headers: { ...headersOf(provider, auth), Authorization: `Bearer ${apiKey(auth)}` },
       field: "total_usage",
       divisor: 100,
+      timeoutMs: USAGE_STEP_TIMEOUT,
+    });
+  }
+  if (userToken(auth) || parseCookies(cookieText(auth))) {
+    reads.push({
+      url: `${siteBase(provider, auth)}/api/log/self/stat`,
+      headers: userHeaders(provider, auth),
+      field: "quota",
+      divisor: rate,
+      timeoutMs: USAGE_STAT_TIMEOUT,
     });
   }
   for (const read of reads) {
+    if (signal?.aborted) break;
     try {
-      const res = await fetch(read.url, { redirect: "error", headers: read.headers, signal: withTimeout(REQUEST_TIMEOUT) });
+      const res = await fetch(read.url, {
+        redirect: "error",
+        headers: read.headers,
+        signal: composeSignal(read.timeoutMs, signal),
+      });
       const { json } = await jsonOrText(res);
       if (!res.ok || !json || json.success === false) continue;
       const value = (json.data ?? json)[read.field];
       if (typeof value !== "number" || !Number.isFinite(value) || value < 0) continue;
       return { ok: true, spent: value / read.divisor };
     } catch {
-      // A failed user read must not prevent the independent key fallback.
+      // A failed billing or user read must not prevent the remaining fallback.
     }
   }
   return { ok: false };
@@ -980,12 +1001,23 @@ function quotaRate(provider) {
 
 // magpie cannot show a percent-free consumption window. Use its text status
 // for partial data so spend never becomes a balance or an invented 0% window.
-async function usageOf(getAuth, provider) {
+async function usageOf(getAuth, provider, options = {}) {
+  const outerSignal = options?.signal;
+  if (outerSignal?.aborted) {
+    return { error: "AgentRouter：余额查询已取消", windows: [] };
+  }
   const auth = await getAuth();
   if (!auth) return { windows: [] };
-  const b = await balance(provider, auth);
+  const budgetSignal = composeSignal(USAGE_BUDGET_TIMEOUT, outerSignal);
+  const b = await balance(provider, auth, { signal: budgetSignal, timeoutMs: USAGE_STEP_TIMEOUT });
+  if (outerSignal?.aborted) {
+    return { error: "AgentRouter：余额查询已取消", windows: [] };
+  }
   if (!b.ok) {
-    const spend = await spendOf(provider, auth);
+    const spend = await spendOf(provider, auth, { signal: budgetSignal });
+    if (outerSignal?.aborted) {
+      return { error: "AgentRouter：余额查询已取消", windows: [] };
+    }
     if (spend.ok) {
       const reason = b.blocked
         ? (b.loginNoQuota ? "余额接口被滑动验证码拦截，且登录响应未返回有效额度" : "余额接口被滑动验证码拦截")
@@ -1639,4 +1671,7 @@ export const _internal = {
   masked,
   isURLish,
   declaredModels,
+  USAGE_BUDGET_TIMEOUT,
+  USAGE_STEP_TIMEOUT,
+  USAGE_STAT_TIMEOUT,
 };

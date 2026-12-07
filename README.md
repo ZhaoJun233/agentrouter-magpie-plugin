@@ -253,8 +253,8 @@ AgentRouter 的每日额度由**重新登录**触发，余额查询成功不等�
 
 1. 有 Cookie 或访问令牌时，带用户 ID 请求 `GET /api/user/self`，读取 `quota`（剩余）和 `used_quota`（累计消耗）。
 2. 失败后，有站点用户名密码则 `POST /api/user/login`，尝试从登录响应读取同样的字段；若登录响应返回占位零值（`quota = 0` 且 `used_quota = 0`），插件不会将其写成 `$0.00`。当 `/api/user/self` 此前未被 WAF 拦截且登录下发了会话 `session` Cookie 时，会再用该会话补查一次 `/api/user/self`。
-3. 仍无余额时，尝试 `GET /api/log/self/stat`，读取账号累计消耗。
-4. 再失败则用 API 密钥请求 `/v1/dashboard/billing/usage`，将 `total_usage` 的美分换成美元。
+3. 仍无余额时，若已配置模型 API 密钥，优先请求 `/v1/dashboard/billing/usage`（将 `total_usage` 的美分换算为美元），避免慢日志聚合接口拖慢刷新。
+4. 无 API 密钥或上一步失败时，再以较短超时回退 `GET /api/log/self/stat`，读取账号累计消耗。
 
 只有前两条返回有效额度字段（或非占位零值）时才显示余额和使用比例。缺字段或登录占位 `0 / 0` 不会当成零覆盖缓存。只读到消耗时，插件返回“累计消耗 $…；剩余额度未知”，不会把消耗计入余额，也不会生成虚假的 0% 使用条。
 

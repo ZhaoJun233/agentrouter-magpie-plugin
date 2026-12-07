@@ -722,13 +722,17 @@ test("panel assets avoid sandbox-blocked form submission and use Magpie theme va
   assert.ok(!/<form\b/i.test(html), "panel must not rely on <form> inside sandbox='allow-scripts'");
   assert.ok(!/type\s*=\s*["']submit["']/i.test(html), "save button must use type='button'");
   assert.ok(/id="save-model-guard"[^>]*type="button"/.test(html));
+  assert.ok(/id="model-guard-enabled"[^>]*\bchecked\b/.test(html), "panel must render enabled defaults on first paint to avoid resize jumps");
+  assert.ok(html.includes('id="model-guard-attempts-row" class="attempts-row">'));
+  assert.ok(html.includes('id="model-suffix-row" class="switch-row notice-row"'));
+  assert.ok(html.includes('id="model-notice-row" class="switch-row notice-row"'));
   assert.ok(html.includes('id="model-suffix-enabled"') && html.includes('id="model-notice-enabled"'));
   assert.ok(html.includes('src="model-guard.js"') && !html.includes("model-guard.js?v="));
   assert.ok(js.includes('save.addEventListener("click"'));
   assert.ok(js.includes('attempts.addEventListener("keydown"'));
   assert.ok(js.includes("allowModelSuffixes") && js.includes("modelMismatchNotifications"));
   assert.ok(!js.includes('addEventListener("submit"'));
-  assert.ok(css.includes("--magpie-line") && css.includes("--magpie-red") && css.includes(".notice-row"));
+  assert.ok(css.includes("--magpie-card") && css.includes("background: transparent") && css.includes("--magpie-line") && css.includes("--magpie-red") && css.includes(".notice-row"));
   assert.ok(!css.includes("--magpie-border") && !css.includes("--magpie-danger"));
 });
 
