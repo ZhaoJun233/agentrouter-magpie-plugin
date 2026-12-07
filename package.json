@@ -1,20 +1,22 @@
 {
   "name": "opencode-agentrouter-auth",
-  "version": "0.1.16",
+  "version": "0.1.17-dev.1",
   "description": "适用于 magpie 和 OpenCode 的 AgentRouter 插件：国际/国内站选择、API Key/GitHub/系统访问令牌登录、自定义请求头、余额与签到、实际模型校验、上游 Gemini Native 自动适配、文字替换、历史内联及可选的 Codex 会话资源清理",
   "type": "module",
   "main": "./index.mjs",
   "scripts": {
     "test:policy": "node --test .github/scripts/pr-policy.test.cjs",
-    "test": "node --test body-inspection.test.mjs usage.test.mjs loader-stream.test.mjs response-bounds.test.mjs checkin.test.mjs local-checkin.test.mjs local-checkin.integration.test.mjs windows-acl.test.mjs request-replay.test.mjs content-filter.test.mjs auth-guidance.test.mjs auth-flow.test.mjs resource-compat.test.mjs auth-request-boundary.test.mjs response-preservation.test.mjs session-repair.test.mjs gemini-compat.test.mjs model-guard.test.mjs",
+    "test": "node --test body-inspection.test.mjs usage.test.mjs loader-stream.test.mjs response-bounds.test.mjs checkin.test.mjs local-checkin.test.mjs local-checkin.integration.test.mjs windows-acl.test.mjs request-replay.test.mjs content-filter.test.mjs auth-guidance.test.mjs auth-flow.test.mjs resource-compat.test.mjs auth-request-boundary.test.mjs response-preservation.test.mjs session-repair.test.mjs gemini-compat.test.mjs model-guard.test.mjs headers.test.mjs",
     "test:model-guard": "node --test model-guard.test.mjs",
     "test:gemini": "node --test gemini-compat.test.mjs",
     "test:session-repair": "node --test session-repair.test.mjs",
+    "test:headers-config": "node --test headers.test.mjs",
     "test:headers": "python3 set-ar-headers.test.py"
   },
   "exports": "./index.mjs",
   "files": [
     "index.mjs",
+    "headers.mjs",
     "model-guard.mjs",
     "model-notice.mjs",
     "ui",
@@ -56,12 +58,29 @@
     "panels": [
       {
         "slot": "provider",
+        "file": "ui/request-headers.html",
+        "title": "自定义请求头",
+        "titles": {
+          "en": "Custom Request Headers",
+          "zh": "自定义请求头"
+        }
+      },
+      {
+        "slot": "provider",
         "file": "ui/model-guard.html",
-        "title": "实际模型校验"
+        "title": "实际模型校验",
+        "titles": {
+          "en": "Actual Model Guard",
+          "zh": "实际模型校验"
+        }
       }
     ],
     "maxConcurrency": 2,
     "options": {
+      "headerPreset": "codex",
+      "geminiHeaderPreset": "inherit",
+      "customHeaders": "",
+      "geminiCustomHeaders": "",
       "retryAfterSeconds": 10,
       "modelGuardEnabled": true,
       "allowModelSuffixes": false,

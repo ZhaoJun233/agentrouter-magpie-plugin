@@ -58,6 +58,7 @@
 | 模块 | 职责 |
 | --- | --- |
 | [body-inspection.mjs](<../body-inspection.mjs>) | 内部共享读取器 `readCloneText`；返回完整有效的 UTF-8 文本或无法检查的结果，不消费调用方原始正文 |
+| [headers.mjs](<../headers.mjs>) | 客户端请求头预设（`codex`、`agy`、`agy-hub`、`agy-sdk`、`claude-code`、`opencode`、`none`）、Gemini 路由隔离、大小写不敏感合并优先级与保留头安全过滤 |
 | [request.mjs](<../request.mjs>) | 判断请求范围、编排清理/过滤/内联、维护改写后的请求头 |
 | [session-repair.mjs](<../session-repair.mjs>) | 只清理发送副本中已识别的资源绑定；原对象和客户端文件不变，空输入/不可重放的工具数据明确报错 |
 | [content-filter.mjs](<../content-filter.mjs>) | 加载私有字面量词表，保护代码、工具数据和不透明内容 |
@@ -259,7 +260,7 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
 
 - 请求改写移除 `content-length`、`content-md5`、`digest`、`content-digest`。
 - 错误诊断改写设为 JSON，并移除 `content-length`、`content-encoding`、`transfer-encoding`、`etag`、`content-md5`、`digest`。模型校验暂存成功响应时保留字节和应用头，仅移除 `content-length`、`content-encoding`、`transfer-encoding`。
-- 不改写的路径保留原始正文和对应响应头；默认客户端标识开关与用户配置头仍遵循插件既有规则。不要把 Cookie 或 Authorization 当作普通客户端标识示例传播。
+- 不改写的路径保留原始正文和对应响应头；默认客户端标识开关、内置预设（`headerPreset` / `geminiHeaderPreset`）与自定义请求头（`customHeaders` / `geminiCustomHeaders` / `userAgent`）由 [headers.mjs](<../headers.mjs>) 与「自定义请求头」面板（`ui/request-headers.{html,js,css}`）共同解析，切换为非 Codex 预设或非 Codex 自定义 UA 时自动抑制默认 `originator: codex_cli_rs`（显式配置除外），且保留凭据/传输头在全链路及面板保存校验中均被拦截。不要把 Cookie 或 Authorization 当作普通客户端标识示例传播。
 
 **普通错误不追加上游 fetch；缺失 key 时为零。** 唯一明确的例外是开启实际模型校验后，成功响应明确报告不符合当前规则的模型：默认按严格 API ID 比较，开启 `allowModelSuffixes` 后允许同一主名称的任意非空 `-` 后缀（仅 `gemini-*` 允许省略 `google/` 前缀）；被判定为错配时丢弃该响应并在用户设置的总次数内发送同一份已处理请求。默认总次数为 3（首次加最多 2 次重试），最小 2，可以填写更大的整数；连续错配达到预算即返回 400，任意一次符合要求只交付那次响应。异常、认证、余额、限流和内容策略错误不扩大此预算或触发校验重试，通知开关 `modelMismatchNotifications` 也不影响放行或重试判定。
 
@@ -329,6 +330,7 @@ PR 作者报告的真实账号复测为 2 次 `/api/token` 请求、0 次 `/api/
 - [会话清理回归](<../session-repair.test.mjs>)：默认关闭、仅布尔 `true` 开启、请求间即时切换、客户端输入保留、工具关联、空输入/不透明工具零请求、独立开关组合及既有读取边界。
 - [Gemini 兼容回归](<../gemini-compat.test.mjs>)：按 `supported_endpoint_types`（及 `gemini-*` 兜底）分流至 `@ai-sdk/google` `/v1beta`、1M 上下文与 `variants` 声明、`/v1/models/...` → `/v1beta/models/...` 路径归一化、`x-goog-api-key` 与 Codex UA 协同、Gemini 正文免于 `/responses` 改写及单元素数组错误封套处理。
 - [模型校验回归](<../model-guard.test.mjs>)：Gemini Native / Responses / Chat / Anthropic 协议模型元数据校验、末尾与变更模型字段暂存、可配置 `maxModelAttempts` 与 `modelGuardEnabled` 开关、`modelSuffix` 目录主名称解析与 `allowModelSuffixes` 放行/拦截规则、`modelMismatchNotifications`（`model-notice.mjs`）非阻塞日志与 `magpie.tag` 标注、不可重放请求流快照、取消与 64 MiB / 10 分钟边界、面板沙箱交互资源、`URIError` 与非 JSON 请求透传、零输出前置错误保留及终态 400 防二次改写。
+- [请求头与面板回归](<../headers.test.mjs>)：`agy` / `agy-hub` / `agy-sdk` / `codex` / `claude-code` / `opencode` / `none` 预设与别名规范化、`userAgent` / `geminiUserAgent` 语法糖、Gemini `/v1beta` 路由隔离、多层优先级合并与 `originator` 抑制/显式清除、保留头与 CRLF/超限拦截、来路 UA 透传与「自定义请求头」面板沙箱/校验/保存隔离。
 
 ## 13. 已知非保证
 

@@ -1,0 +1,156 @@
+:root {
+  color-scheme: light dark;
+}
+
+html {
+  background: var(--magpie-card, var(--magpie-bg, Canvas));
+}
+
+body {
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--magpie-fg, CanvasText);
+  background: transparent;
+  font: 13px/1.5 var(--magpie-font, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+}
+
+.panel-form {
+  max-width: 640px;
+}
+
+fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.field-row + .field-row {
+  margin-top: 12px;
+}
+
+.control-title {
+  display: block;
+  font-weight: 600;
+}
+
+.control-description {
+  display: block;
+  margin: 3px 0 0;
+  color: var(--magpie-muted, GrayText);
+  font-size: 12px;
+}
+
+.label-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chip-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+select,
+textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 5px;
+  padding: 6px 8px;
+  border: 1px solid var(--magpie-line, ButtonBorder);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--magpie-card, var(--magpie-bg, Canvas));
+  font: inherit;
+}
+
+textarea {
+  resize: vertical;
+  min-height: 62px;
+  font-family: var(--magpie-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.preview-box {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--magpie-line, ButtonBorder);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.preview-line + .preview-line {
+  margin-top: 4px;
+}
+
+.preview-box code {
+  font-family: var(--magpie-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  word-break: break-all;
+}
+
+.security-note {
+  margin-top: 8px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+button {
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--magpie-line, ButtonBorder);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--magpie-card, var(--magpie-bg, Canvas));
+  font: inherit;
+  cursor: pointer;
+}
+
+button.chip {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+button.secondary {
+  color: var(--magpie-muted, GrayText);
+}
+
+select:focus-visible,
+textarea:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--magpie-accent, Highlight);
+  outline-offset: 2px;
+}
+
+textarea[aria-invalid="true"],
+select[aria-invalid="true"] {
+  border-color: var(--magpie-red, #c23232);
+}
+
+button:disabled,
+select:disabled,
+textarea:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.status {
+  min-height: 1.5em;
+  margin: 8px 0 0;
+  color: var(--magpie-muted, GrayText);
+  font-size: 12px;
+}
+
+.status[data-error="true"] {
+  color: var(--magpie-red, #c23232);
+}

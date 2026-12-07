@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>自定义请求头</title>
+  <link rel="stylesheet" href="request-headers.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="request-headers.js" defer></script>
+</head>
+<body>
+  <div id="request-headers-form" class="panel-form" role="region" aria-label="自定义请求头">
+    <fieldset id="request-headers-controls" disabled>
+      <div class="field-row">
+        <label class="control-title" for="header-preset">全局客户端请求头预设</label>
+        <select id="header-preset" name="headerPreset" aria-describedby="header-preset-help">
+          <option value="codex">Codex CLI（默认 · 已实测通过）</option>
+          <option value="agy">Antigravity CLI（agy）</option>
+          <option value="agy-hub">Antigravity Hub（Gateway）</option>
+          <option value="agy-sdk">Google GenAI SDK（agy Wire）</option>
+          <option value="claude-code">Claude Code（claude-cli · 已实测通过）</option>
+          <option value="opencode">OpenCode（opencode · 已实测通过）</option>
+          <option value="none">不添加预设（仅保留自定义与来路头）</option>
+        </select>
+        <p id="header-preset-help" class="control-description">未显式指定 Gemini 专用预设时，所有路由共用此预设。若开启「发送 Codex 客户端请求头」且未覆盖预设，将保留允许的来路客户端 UA。</p>
+      </div>
+
+      <div class="field-row">
+        <label class="control-title" for="gemini-header-preset">Gemini 专用预设（仅 /v1beta）</label>
+        <select id="gemini-header-preset" name="geminiHeaderPreset" aria-describedby="gemini-preset-help">
+          <option value="inherit">跟随全局预设（默认）</option>
+          <option value="agy">Antigravity CLI（agy）</option>
+          <option value="agy-hub">Antigravity Hub（Gateway）</option>
+          <option value="agy-sdk">Google GenAI SDK（agy Wire）</option>
+          <option value="codex">Codex CLI</option>
+          <option value="claude-code">Claude Code</option>
+          <option value="opencode">OpenCode</option>
+          <option value="none">不添加预设</option>
+        </select>
+        <p id="gemini-preset-help" class="control-description">仅作用于 Gemini Native 请求，不影响 `/v1/responses`、`/v1/messages` 与余额查询。</p>
+      </div>
+
+      <div class="field-row">
+        <div class="label-bar">
+          <label class="control-title" for="custom-headers">全局自定义请求头</label>
+          <span class="chip-group" aria-label="快捷填充全局请求头">
+            <button type="button" class="chip" data-target="global" data-fill="agy">填入 agy</button>
+            <button type="button" class="chip" data-target="global" data-fill="codex">填入 Codex</button>
+            <button type="button" class="chip" data-target="global" data-fill="clear">清空</button>
+          </span>
+        </div>
+        <textarea id="custom-headers" name="customHeaders" rows="3" spellcheck="false" placeholder="每行一个 Name: value，例如：&#10;User-Agent: codex_cli_rs/0.101.0&#10;originator:" aria-describedby="custom-headers-help"></textarea>
+        <p id="custom-headers-help" class="control-description">每行一个 <code>Name: value</code>（`#` 开头为注释；写 <code>Header-Name:</code> 可清除默认头）。高优先级于预设，仍可被账号 <code>metadata.headers</code> 覆盖。</p>
+      </div>
+
+      <div class="field-row">
+        <div class="label-bar">
+          <label class="control-title" for="gemini-custom-headers">Gemini 专用自定义请求头（仅 /v1beta）</label>
+          <span class="chip-group" aria-label="快捷填充 Gemini 请求头">
+            <button type="button" class="chip" data-target="gemini" data-fill="agy">填入 agy</button>
+            <button type="button" class="chip" data-target="gemini" data-fill="agy-sdk">填入 SDK</button>
+            <button type="button" class="chip" data-target="gemini" data-fill="clear">清空</button>
+          </span>
+        </div>
+        <textarea id="gemini-custom-headers" name="geminiCustomHeaders" rows="3" spellcheck="false" placeholder="仅覆盖 Gemini Native 请求，例如：&#10;User-Agent: antigravity/cli/2.17.0 (aidev_client; os_type=linux; arch=amd64)&#10;x-goog-api-client: gl-go/1.28.0" aria-describedby="gemini-headers-help"></textarea>
+        <p id="gemini-headers-help" class="control-description">若 AgentRouter 调整 `antigravity` 客户端白名单规则，可在此直接覆盖测试。`codex`/`claude-code`/`opencode` 已实测通过网关白名单。</p>
+      </div>
+
+      <div id="headers-preview" class="preview-box" aria-live="polite">
+        <div class="preview-line"><strong>全局生效预览：</strong><code id="preview-global">-</code></div>
+        <div class="preview-line"><strong>Gemini 生效预览：</strong><code id="preview-gemini">-</code></div>
+      </div>
+
+      <p class="control-description security-note">安全边界：<code>Authorization</code>、<code>Cookie</code>、<code>New-Api-User</code>、<code>X-Api-Key</code>、<code>X-Goog-Api-Key</code>、<code>Host</code> 等保留凭据与传输头会被拦截并禁止保存。</p>
+
+      <div class="actions">
+        <button id="save-request-headers" type="button">保存设置</button>
+        <button id="reset-request-headers" type="button" class="secondary">恢复默认</button>
+      </div>
+    </fieldset>
+    <p id="request-headers-status" class="status" role="status" aria-live="polite" aria-atomic="true">正在读取设置…</p>
+  </div>
+</body>
+</html>

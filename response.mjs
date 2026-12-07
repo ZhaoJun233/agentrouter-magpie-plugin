@@ -332,7 +332,7 @@ function unauthorizedClientResponse(text, originalHeaders) {
   return new Response(JSON.stringify({ error: {
     code: "unauthorized_client",
     type: "agent_router_unauthorized_client",
-    message: "AgentRouter 拒绝了当前请求的客户端标识（unauthorized client detected），账号密钥本身未失效。请检查 Magpie 中 AgentRouter 的「发送 Codex 客户端请求头（send-codex-headers）」开关是否已开启，或确认自定义 User-Agent 属于受认可的客户端。",
+    message: "AgentRouter 拒绝了当前请求的客户端标识（unauthorized client detected），账号密钥本身未失效。请检查 Magpie 中 AgentRouter 的「发送 Codex 客户端请求头（send-codex-headers）」开关，或在「自定义请求头」面板切换预设 / 配置受认可的 User-Agent。",
     upstream: source.slice(0, 500),
   } }), { status: 400, headers });
 }

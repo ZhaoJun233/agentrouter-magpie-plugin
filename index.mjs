@@ -5,6 +5,18 @@ import { parseGithubCookie } from "./github-cookie.mjs";
 import { SessionRepairError } from "./session-repair.mjs";
 import { fetchWithModelGuard, isGuardTerminalResponse } from "./model-guard.mjs";
 import { createModelMismatchReporter } from "./model-notice.mjs";
+import {
+  DEFAULT_HEADERS,
+  HEADER_PRESETS,
+  ALLOWED_CLIENT_UA,
+  RESERVED_CUSTOM_HEADERS,
+  normalizeHeaderPreset,
+  parseHeaders,
+  parseHeaderInput,
+  filterCustomHeaders,
+  resolveRequestHeaders,
+  applyHeaders,
+} from "./headers.mjs";
 
 // AgentRouter (agentrouter.org) for magpie / OpenCode.
 //
@@ -60,19 +72,7 @@ const SITES = {
   air: { name: "AgentRouter (ps.air-outer.com)", api: "https://ps.air-outer.com", site: "https://ps.air-outer.com" },
 };
 
-// What the vendor's own clients send. codex_cli_rs is what its gateway
-// admits; the rest are the headers a Codex CLI sends beside it.
-const DEFAULT_HEADERS = {
-  "User-Agent": "codex_cli_rs/0.101.0",
-  originator: "codex_cli_rs",
-  Accept: "application/json",
-};
-const ALLOWED_CLIENT_UA = /^(?:codex_cli_rs|claude-cli|claude-code)\//i;
-const CLAUDE_CLIENT_UA = /^(?:claude-cli|claude-code)\//i;
-const RESERVED_CUSTOM_HEADERS = new Set([
-  "authorization", "proxy-authorization", "cookie", "set-cookie", "new-api-user",
-  "x-api-key", "x-goog-api-key", "host", "content-length", "transfer-encoding", "connection",
-]);
+// Default client headers, presets, and reserved-header rules live in headers.mjs.
 
 // How many model keys one list read covers. A count at the page size means
 // the list was cut, not that the account has that many.
@@ -139,6 +139,7 @@ const DECLARED_MODELS = {
 // and defaults to on — including on a host too old to have the switch, which
 // is why the option is checked for rather than assumed.
 let codexHeaders = () => true;
+let activePluginOptions = () => ({});
 
 const REQUEST_TIMEOUT = 30_000;
 const CHECKIN_TIMEOUT = 25_000;
@@ -177,81 +178,19 @@ function composeSignal(timeoutMs, outerSignal) {
   return outerSignal ? AbortSignal.any([timeout, outerSignal]) : timeout;
 }
 
-// parseHeaders turns the one-header-per-line text an account keeps into an
-// object. A line is "Name: value"; blank lines and lines starting with #
-// are skipped, so a block copied out of a browser's devtools works as it
-// is. A name repeated keeps its last value, as a Headers object would.
-function parseHeaders(text) {
-  const out = {};
-  for (const line of String(text ?? "").split(/\r?\n/)) {
-    const s = line.trim();
-    if (!s || s.startsWith("#")) continue;
-    const at = s.indexOf(":");
-    if (at < 1) continue;
-    const name = s.slice(0, at).trim();
-    const value = s.slice(at + 1).trim();
-    if (name && value) out[name] = value;
-  }
-  return out;
-}
-
-// modelHeaders is the header block the provider's editor keeps on a model:
-// info() merges each model's `headers` from the plugin's config, and magpie's
-// provider editor writes the user's own there. It is the place a header can
-// be changed after sign-in without signing in again, so it is read here as
-// the provider's own block.
-function modelHeaders(provider) {
-  const models = provider?.models;
-  if (!models || typeof models !== "object") return {};
-  const out = {};
-  for (const m of Object.values(models)) {
-    if (m && typeof m.headers === "object" && m.headers) Object.assign(out, m.headers);
-  }
-  return out;
-}
-
-function filterCustomHeaders(headers) {
-  const out = {};
-  for (const [name, value] of Object.entries(headers)) {
-    if (!RESERVED_CUSTOM_HEADERS.has(name.toLowerCase())) out[name] = value;
-  }
-  return out;
-}
-
-function customHeadersOf(provider, auth) {
-  return filterCustomHeaders({
-    ...modelHeaders(provider),
-    ...parseHeaders(provider?.headers),
-    ...parseHeaders(headersText(auth)),
-  });
-}
-
-// headersOf is what a request to the vendor is sent with, lowest to highest:
-// the defaults, the provider's own block (its models' headers, which the
-// editor keeps), and the account's own, each overriding the one before it.
-//
-// The Codex User-Agent / originator are the switch's business; Accept is not
-// a client claim, so it stays whatever the switch says. Reserved auth/host
-// transport headers cannot be injected via custom header metadata.
-function headersOf(provider, auth) {
-  return {
-    ...(codexHeaders() ? {
-      "User-Agent": DEFAULT_HEADERS["User-Agent"],
-      originator: DEFAULT_HEADERS.originator,
-    } : {}),
-    Accept: DEFAULT_HEADERS.Accept,
-    ...customHeadersOf(provider, auth),
-  };
-}
-
-// applyHeaders sets headers on a Headers object, dropping any whose value is
-// empty so a user can take one off by clearing it.
-function applyHeaders(h, extra) {
-  for (const [k, v] of Object.entries(extra)) {
-    if (v === undefined || v === null || v === "") h.delete(k);
-    else h.set(k, String(v));
-  }
-  return h;
+// headersOf is what a request to the vendor is sent with, delegated to
+// resolveRequestHeaders in headers.mjs so presets, plugin options, provider/
+// model headers, account headers, and Gemini overrides stay consistent.
+function headersOf(provider, auth, routeOpts = {}) {
+  return resolveRequestHeaders({
+    provider,
+    auth,
+    pluginOptions: routeOpts.pluginOptions ?? activePluginOptions(),
+    codexHeadersEnabled: routeOpts.codexHeadersEnabled ?? codexHeaders(),
+    isGemini: routeOpts.isGemini === true,
+    incomingHeaders: routeOpts.incomingHeaders ?? null,
+    metaReader: meta,
+  }).set;
 }
 
 // isURLish says whether a value can be a base URL at all: an http(s) address
@@ -475,12 +414,14 @@ function siteName(auth) {
 // userHeaders are what a /api/user call carries: the access token, the user
 // id when the account knows it, and the browser cookie that gets past the
 // WAF when the account has one.
-function userHeaders(provider, auth) {
-  const h = headersOf(provider, auth);
+function userHeaders(provider, auth, routeOpts = {}) {
+  const h = { ...headersOf(provider, auth, routeOpts) };
+  for (const existing of Object.keys(h)) {
+    const lower = existing.toLowerCase();
+    if (lower === "authorization" || lower === "content-type") delete h[existing];
+  }
   const token = userToken(auth);
   if (token) h.Authorization = token;
-  else delete h.Authorization;
-  delete h["Content-Type"];
   if (userId(auth)) h["New-Api-User"] = userId(auth);
   const cookie = parseCookies(cookieText(auth));
   if (cookie) h.Cookie = cookie;
@@ -807,14 +748,17 @@ async function storedKeyOf(base, token, id, keyId) {
 // It answers {ok, checkedIn?, balance?, name?, session?, userId?, why?}. The
 // caller decides whether a false `ok` is the account's to fix (wrong password)
 // or nobody's (the site is down), so the reasons stay distinguishable here.
-async function signIn(provider, auth, { signal, timeoutMs = REQUEST_TIMEOUT } = {}) {
+async function signIn(provider, auth, { signal, timeoutMs = REQUEST_TIMEOUT, routeOpts } = {}) {
   const user = String(meta(auth, "username") ?? "").trim();
   const pass = String(meta(auth, "password") ?? "");
   if (!user || !pass) return { ok: false, why: "no-password" };
   if (signal?.aborted) return { ok: false, why: "unreachable" };
-  const h = headersOf(provider, auth);
+  const h = { ...headersOf(provider, auth, routeOpts) };
+  for (const existing of Object.keys(h)) {
+    const lower = existing.toLowerCase();
+    if (lower === "authorization" || lower === "content-type") delete h[existing];
+  }
   h["Content-Type"] = "application/json";
-  delete h.Authorization;
   let res;
   try {
     res = await fetch(`${siteBase(provider, auth)}/api/user/login`, {
@@ -871,11 +815,11 @@ async function signIn(provider, auth, { signal, timeoutMs = REQUEST_TIMEOUT } = 
 
 // Try the read-only user endpoint first, then password sign-in. Preserve
 // the failure reason when neither returns a complete quota record.
-async function balance(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT } = {}) {
-  const viaToken = await balanceByToken(provider, auth, { signal, timeoutMs });
+async function balance(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT, routeOpts } = {}) {
+  const viaToken = await balanceByToken(provider, auth, { signal, timeoutMs, routeOpts });
   if (viaToken.ok) return viaToken;
   if (signal?.aborted) return viaToken;
-  const viaLogin = await signIn(provider, auth, { signal, timeoutMs });
+  const viaLogin = await signIn(provider, auth, { signal, timeoutMs, routeOpts });
   if (viaLogin.ok && viaLogin.balance) return { ok: true, balance: viaLogin.balance };
   if (viaLogin.ok) {
     if (viaToken.blocked) return { ...viaToken, loginNoQuota: true };
@@ -889,7 +833,7 @@ async function balance(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT 
           userId: viaLogin.userId || userId(auth),
         },
       };
-      const viaSession = await balanceByToken(provider, sessionAuth, { signal, timeoutMs });
+      const viaSession = await balanceByToken(provider, sessionAuth, { signal, timeoutMs, routeOpts });
       if (viaSession.ok) return viaSession;
       if (viaSession.blocked) return { ...viaSession, loginNoQuota: true };
     }
@@ -905,13 +849,13 @@ async function balance(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT 
 }
 
 // Read /api/user/self with either an access token or a browser session.
-async function balanceByToken(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT } = {}) {
+async function balanceByToken(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT, routeOpts } = {}) {
   if (!userToken(auth) && !parseCookies(cookieText(auth))) return { ok: false, why: "no-token" };
   if (signal?.aborted) return { ok: false, why: "unreachable" };
   try {
     const res = await fetch(`${siteBase(provider, auth)}/api/user/self`, {
       redirect: "error",
-      headers: userHeaders(provider, auth),
+      headers: userHeaders(provider, auth, routeOpts),
       signal: composeSignal(timeoutMs, signal),
     });
     const { json, text } = await jsonOrText(res);
@@ -946,14 +890,14 @@ async function balanceByToken(provider, auth, { signal, timeoutMs = USAGE_STEP_T
 // These endpoints report cumulative consumption, never remaining credit.
 // Prefer the lightweight API key billing endpoint first; /api/log/self/stat can
 // take 20-30s+ on high-volume accounts and exceed Magpie's 20s usage deadline.
-async function spendOf(provider, auth, { signal } = {}) {
+async function spendOf(provider, auth, { signal, routeOpts } = {}) {
   if (signal?.aborted) return { ok: false };
   const rate = quotaRate(provider);
   const reads = [];
   if (apiKey(auth)) {
     reads.push({
       url: `${apiBase(provider, auth)}/dashboard/billing/usage`,
-      headers: { ...headersOf(provider, auth), Authorization: `Bearer ${apiKey(auth)}` },
+      headers: { ...headersOf(provider, auth, routeOpts), Authorization: `Bearer ${apiKey(auth)}` },
       field: "total_usage",
       divisor: 100,
       timeoutMs: USAGE_STEP_TIMEOUT,
@@ -962,7 +906,7 @@ async function spendOf(provider, auth, { signal } = {}) {
   if (userToken(auth) || parseCookies(cookieText(auth))) {
     reads.push({
       url: `${siteBase(provider, auth)}/api/log/self/stat`,
-      headers: userHeaders(provider, auth),
+      headers: userHeaders(provider, auth, routeOpts),
       field: "quota",
       divisor: rate,
       timeoutMs: USAGE_STAT_TIMEOUT,
@@ -1008,13 +952,14 @@ async function usageOf(getAuth, provider, options = {}) {
   }
   const auth = await getAuth();
   if (!auth) return { windows: [] };
+  const routeOpts = options?.routeOpts;
   const budgetSignal = composeSignal(USAGE_BUDGET_TIMEOUT, outerSignal);
-  const b = await balance(provider, auth, { signal: budgetSignal, timeoutMs: USAGE_STEP_TIMEOUT });
+  const b = await balance(provider, auth, { signal: budgetSignal, timeoutMs: USAGE_STEP_TIMEOUT, routeOpts });
   if (outerSignal?.aborted) {
     return { error: "AgentRouter：余额查询已取消", windows: [] };
   }
   if (!b.ok) {
-    const spend = await spendOf(provider, auth, { signal: budgetSignal });
+    const spend = await spendOf(provider, auth, { signal: budgetSignal, routeOpts });
     if (outerSignal?.aborted) {
       return { error: "AgentRouter：余额查询已取消", windows: [] };
     }
@@ -1180,7 +1125,7 @@ async function githubCheckin(provider, auth, cookieText) {
 // when the site explicitly reports no new grant (not proof of an earlier one). A
 // wrong password is the account's to fix and settles for the day; a site
 // that is down is retried, as magpie retries any `failed`.
-async function checkinOf(getAuth, provider) {
+async function checkinOf(getAuth, provider, { routeOpts } = {}) {
   const auth = await getAuth();
   if (!auth) return { outcome: "failed", message: "AgentRouter：尚未登录" };
   // Explicit skip wins over stale hidden Cookie metadata, including on older hosts.
@@ -1190,7 +1135,7 @@ async function checkinOf(getAuth, provider) {
   if (parseGithubCookie(githubCookie ?? "").cookie !== "") {
     return githubCheckin(provider, auth, githubCookie);
   }
-  const r = await signIn(provider, auth);
+  const r = await signIn(provider, auth, { routeOpts });
   if (!r.ok) {
     if (r.why === "no-password") {
       return {
@@ -1249,7 +1194,7 @@ function fellBackModels(why) {
 
 // modelsOf asks the vendor for the models this account has. It is the same
 // list every agent sees, and the vendor keeps it current.
-async function modelsOf(provider, { auth, signal } = {}) {
+async function modelsOf(provider, { auth, signal, routeOpts } = {}) {
   // The fallback is this plugin's own list, never the row's: the row may
   // still carry models a cached models.dev catalog gave it, and handing those
   // back would advertise models the site no longer serves.
@@ -1264,13 +1209,13 @@ async function modelsOf(provider, { auth, signal } = {}) {
     const fetchSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
     const res = await fetch(`${v1Base}/models`, {
       redirect: "error",
-      headers: applyHeaders(new Headers(), { ...headersOf(provider, auth), Authorization: `Bearer ${key}` }),
+      headers: applyHeaders(new Headers(), { ...headersOf(provider, auth, routeOpts), Authorization: `Bearer ${key}` }),
       signal: fetchSignal,
     });
     const { json, text } = await jsonOrText(res, { maxBytes: 1024 * 1024 });
     if (!res.ok) {
       if (res.status === 401 && /unauthorized\s+client\s+detected/i.test(String(text))) {
-        return fellBackModels("客户端标识被拒（请开启 send-codex-headers 或检查自定义 User-Agent）");
+        return fellBackModels("客户端标识被拒（请开启 send-codex-headers，或在「自定义请求头」面板调整预设 / User-Agent）");
       }
       return fellBackModels(`HTTP ${res.status}`);
     }
@@ -1368,7 +1313,11 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
   // has none, and the Codex headers stay on there (README, "为什么需要自定义
   // 请求头"). Reading it through a closure keeps headersOf's own signature —
   // provider and account — which every caller already passes.
-  codexHeaders = () => input?.magpie?.option?.(PROVIDER, "send-codex-headers") !== false;
+  const instanceOptions = options && typeof options === "object" && !Array.isArray(options) ? options : {};
+  const instanceCodexHeaders = () => input?.magpie?.option?.(PROVIDER, "send-codex-headers") !== false;
+  codexHeaders = instanceCodexHeaders;
+  activePluginOptions = () => instanceOptions;
+  const routeOpts = () => ({ pluginOptions: instanceOptions, codexHeadersEnabled: instanceCodexHeaders() });
   const portableResponses = () => input?.magpie?.option?.(PROVIDER, "portable-responses") !== false;
   const textFilterEnabled = () => input?.magpie?.option?.(PROVIDER, "text-filter") !== false;
   const sessionRepairEnabled = () => input?.magpie?.option?.(PROVIDER, "codex-session-repair") === true;
@@ -1562,18 +1511,16 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
             }
             const h = new Headers(input instanceof Request ? input.headers : undefined);
             new Headers(init.headers ?? {}).forEach((v, k) => h.set(k, v));
-            const incomingUA = h.get("user-agent") ?? "";
-            const custom = customHeadersOf(provider, auth);
-            const hasCustomUA = Object.keys(custom).some(name => name.toLowerCase() === "user-agent");
-            const hasCustomOriginator = Object.keys(custom).some(name => name.toLowerCase() === "originator");
-            const extra = headersOf(provider, auth);
-            if (codexHeaders() && ALLOWED_CLIENT_UA.test(incomingUA)) {
-              if (!hasCustomUA) delete extra["User-Agent"];
-              if ((CLAUDE_CLIENT_UA.test(incomingUA) || h.has("originator")) && !hasCustomOriginator) {
-                delete extra.originator;
-              }
-            }
-            applyHeaders(h, extra);
+            const resolvedHeaders = resolveRequestHeaders({
+              provider,
+              auth,
+              pluginOptions: instanceOptions,
+              codexHeadersEnabled: instanceCodexHeaders(),
+              isGemini,
+              incomingHeaders: h,
+              metaReader: meta,
+            });
+            applyHeaders(h, resolvedHeaders.set, resolvedHeaders.unset);
             if (key) {
               h.set("Authorization", `Bearer ${key}`);
               if (isGemini) h.set("x-goog-api-key", key);
@@ -1607,8 +1554,8 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
         };
       },
 
-      usage: usageOf,
-      checkin: checkinOf,
+      usage: (getAuth, provider, opts) => usageOf(getAuth, provider, { ...opts, routeOpts: routeOpts() }),
+      checkin: (getAuth, provider) => checkinOf(getAuth, provider, { routeOpts: routeOpts() }),
 
       // Switches the user can turn on the provider's editor.
       options: [
@@ -1628,7 +1575,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
           key: "send-codex-headers",
           label: "发送 Codex 客户端请求头",
           description:
-            "默认开启（推荐）。AgentRouter 仅接受受认可的客户端标识；关闭后若未自行配置白名单 User-Agent，请求会被站点以 401 unauthorized client detected 拒绝。",
+            "默认开启（推荐）。AgentRouter 仅接受受认可的客户端标识；关闭后若未在「自定义请求头」面板配置可用预设或白名单 User-Agent，请求会被站点以 401 unauthorized client detected 拒绝。",
           default: true,
         },
         {
@@ -1643,7 +1590,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
 
     provider: {
       id: PROVIDER,
-      models: modelsOf,
+      models: (provider, opts) => modelsOf(provider, { ...opts, routeOpts: routeOpts() }),
     },
 
     // A conversation's turns reach the vendor under one id, so its cache sees
@@ -1660,9 +1607,14 @@ export const _internal = {
   PROVIDER,
   SITES,
   DEFAULT_HEADERS,
+  HEADER_PRESETS,
   DECLARED_MODELS,
   parseHeaders,
+  parseHeaderInput,
   parseCookies,
+  filterCustomHeaders,
+  normalizeHeaderPreset,
+  resolveRequestHeaders,
   headersOf,
   applyHeaders,
   apiBase,
