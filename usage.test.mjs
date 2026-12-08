@@ -263,7 +263,7 @@ test('Any other refusal is passed through untouched', async () => {
   }
 });
 
-async function readUsage(auth, responses, provider = {}, options = undefined) {
+async function readUsage(auth, responses, provider = {}, options = undefined, instance = undefined) {
   const original = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, init) => {
@@ -273,7 +273,8 @@ async function readUsage(auth, responses, provider = {}, options = undefined) {
     return response;
   };
   try {
-    return { usage: await plugin.auth.usage(async () => auth, provider, options), calls };
+    const p = instance ?? await AgentRouterAuthPlugin();
+    return { usage: await p.auth.usage(async () => auth, provider, options), calls };
   } finally {
     globalThis.fetch = original;
   }
@@ -605,4 +606,257 @@ test('401 unauthorized client detected returns 400 with X-Magpie-Sign-In: kept w
   const listed = await p.provider.models({}, { auth: { key: 'sk-example' } });
   assert.equal(listed[Symbol.for('magpie.fellBack')], true);
   assert.match(listed[Symbol.for('magpie.fellBackWhy')], /send-codex-headers/);
+});
+
+test('usage caches successful balance within 5-minute TTL and re-fetches after expiry', async () => {
+  const auth = { key: 'sk-cache', metadata: { accessToken: 'tok-cache', userId: '101' } };
+  let nowMs = 1_000_000;
+  const usageCache = _internal.createUsageCache({ now: () => nowMs });
+  const original = globalThis.fetch;
+  const calls = [];
+  const replies = [
+    json({ success: true, data: { quota: 50000000, used_quota: 25000000, username: 'alice' } }),
+    json({ success: true, data: { quota: 40000000, used_quota: 35000000, username: 'alice' } }),
+  ];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), ...init });
+    return replies.shift();
+  };
+  try {
+    const first = await _internal.usageOf(async () => auth, {}, { usageCache });
+    assert.equal(first.balance, '$100.00');
+    assert.equal(calls.length, 1);
+
+    // Mutate caller copy and advance 4 minutes: cache hit returns fresh clone without hitting network.
+    first.windows[0].amount = 9999;
+    nowMs += _internal.USAGE_BALANCE_CACHE_MS - 60_000;
+    const second = await _internal.usageOf(async () => auth, {}, { usageCache });
+    assert.equal(second.balance, '$100.00');
+    assert.equal(second.windows[0].amount, 50);
+    assert.equal(calls.length, 1);
+
+    // Advance past 5-minute TTL: re-fetches /api/user/self.
+    nowMs += 60_001;
+    const third = await _internal.usageOf(async () => auth, {}, { usageCache });
+    assert.equal(third.balance, '$80.00');
+    assert.equal(calls.length, 2);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('WAF block enters 10-minute cooldown, skips /api/user/self & login, and keeps querying spend', async () => {
+  const p = await AgentRouterAuthPlugin();
+  const auth = {
+    key: 'sk-waf',
+    metadata: { cookie: 'session=s1; acw_tc=expired', accessToken: 'tok-1', userId: '202', username: 'u', password: 'p' },
+  };
+  const first = await readUsage(
+    auth,
+    [
+      new Response('<!doctype html><meta name="aliyun_waf_aa" content="abc">'),
+      json({ success: true, data: { id: 202, username: 'u', quota: 0, used_quota: 0 } }),
+      json({ total_usage: 51192 }),
+    ],
+    {},
+    undefined,
+    p,
+  );
+  assert.equal(first.calls.length, 3);
+  assert.equal(first.usage.signIn, 'kept');
+  assert.match(first.usage.error, /累计消耗 \$511\.92/);
+
+  // Second call within cooldown skips /api/user/self and /api/user/login, reads /v1/dashboard/billing/usage only.
+  const second = await readUsage(auth, [json({ total_usage: 52050 })], {}, undefined, p);
+  assert.equal(second.calls.length, 1);
+  assert.ok(second.calls[0].url.endsWith('/v1/dashboard/billing/usage'));
+  assert.equal(second.usage.signIn, 'kept');
+  assert.match(second.usage.error, /累计消耗 \$520\.50/);
+  assert.match(second.usage.error, /冷却期内暂缓重试/);
+  assert.match(second.usage.error, /登录响应未返回有效额度/);
+});
+
+test('Updating cookie, accessToken, userId, or site invalidates WAF cooldown immediately', async () => {
+  const p = await AgentRouterAuthPlugin();
+  const baseAuth = { key: 'sk-1', metadata: { cookie: 'session=old', accessToken: 'tok-1', userId: '303', site: 'org' } };
+  await readUsage(baseAuth, [new Response('<!doctype html><html>waf</html>'), json({ total_usage: 1000 })], {}, undefined, p);
+
+  const variants = [
+    { ...baseAuth, metadata: { ...baseAuth.metadata, cookie: 'session=fresh; acw_tc=good' } },
+    { ...baseAuth, metadata: { ...baseAuth.metadata, accessToken: 'tok-2' } },
+    { ...baseAuth, metadata: { ...baseAuth.metadata, userId: '304' } },
+    { ...baseAuth, metadata: { ...baseAuth.metadata, site: 'air' } },
+  ];
+  for (const nextAuth of variants) {
+    assert.notEqual(_internal.usageCacheKey({}, baseAuth), _internal.usageCacheKey({}, nextAuth));
+    const res = await readUsage(
+      nextAuth,
+      [json({ success: true, data: { quota: 25000000, used_quota: 5000000, username: 'recovered' } })],
+      {},
+      undefined,
+      p,
+    );
+    assert.equal(res.calls.length, 1);
+    assert.ok(res.calls[0].url.endsWith('/api/user/self'));
+    assert.equal(res.usage.balance, '$50.00');
+  }
+});
+
+test('Advancing past 10-minute WAF cooldown re-probes /api/user/self and clears cooldown on recovery', async () => {
+  const auth = { key: 'sk-recover', metadata: { cookie: 'session=s', userId: '404' } };
+  let nowMs = 5_000_000;
+  const usageCache = _internal.createUsageCache({ now: () => nowMs });
+  const original = globalThis.fetch;
+  const calls = [];
+  const replies = [
+    new Response('<!doctype html><html>waf</html>'),
+    json({ total_usage: 100 }),
+    json({ total_usage: 200 }),
+    json({ success: true, data: { quota: 60000000, used_quota: 10000000, username: 'back' } }),
+  ];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    return replies.shift();
+  };
+  try {
+    const blocked = await _internal.usageOf(async () => auth, {}, { usageCache });
+    assert.equal(blocked.signIn, 'kept');
+    assert.equal(calls.length, 2);
+
+    nowMs += _internal.USAGE_WAF_COOLDOWN_MS - 1_000;
+    const cooled = await _internal.usageOf(async () => auth, {}, { usageCache });
+    assert.match(cooled.error, /累计消耗 \$2\.00/);
+    assert.equal(calls.length, 3);
+
+    nowMs += 1_001;
+    const recovered = await _internal.usageOf(async () => auth, {}, { usageCache });
+    assert.equal(recovered.balance, '$120.00');
+    assert.equal(calls.length, 4);
+    assert.ok(calls[3].endsWith('/api/user/self'));
+
+    // Now cached as success, not WAF.
+    const cached = await _internal.usageOf(async () => auth, {}, { usageCache });
+    assert.equal(cached.balance, '$120.00');
+    assert.equal(calls.length, 4);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('WAF error message matches Magpie passing & recovery contract without signInGone or password hint', async () => {
+  const passing = /asks again/i;
+  const readDeferred = /not read yet|doesn't read a saved account|isn't read|is left alone/i;
+  const signInGone = /sign-in has (?:expired|lapsed)|sign in again/i;
+
+  for (const replies of [
+    [new Response('<!doctype html><html>waf</html>'), json({ total_usage: 51192 })],
+    [new Response('<!doctype html><html>waf</html>'), new Response('err', { status: 500 })],
+  ]) {
+    const { usage } = await readUsage(
+      { key: replies.length === 2 && replies[1].status === 200 ? 'sk-1' : undefined, metadata: { cookie: 'session=x', userId: '1' } },
+      replies,
+    );
+    assert.equal(usage.signIn, 'kept');
+    assert.match(usage.error, /滑动验证码拦截/);
+    assert.match(usage.error, passing);
+    assert.doesNotMatch(usage.error, readDeferred);
+    assert.doesNotMatch(usage.error, signInGone);
+    assert.doesNotMatch(usage.error, /站点用户名密码/);
+    assert.match(usage.error, /控制台/);
+    assert.match(usage.error, /cookie/i);
+  }
+});
+
+test('Expired credential evicts cached balance, avoids cooldown, and stays non-transient', async () => {
+  const auth = { key: 'sk-exp', metadata: { accessToken: 'tok-exp', userId: '505' } };
+  let nowMs = 9_000_000;
+  const usageCache = _internal.createUsageCache({ now: () => nowMs });
+  const original = globalThis.fetch;
+  const calls = [];
+  const replies = [
+    json({ success: true, data: { quota: 10000000, used_quota: 0, username: 'ok' } }),
+    json({ success: false, message: 'access token 无效' }),
+    json({ total_usage: 500 }),
+    json({ success: false, message: 'access token 无效' }),
+    json({ total_usage: 600 }),
+  ];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    return replies.shift();
+  };
+  try {
+    const okRes = await _internal.usageOf(async () => auth, {}, { usageCache });
+    assert.equal(okRes.balance, '$20.00');
+    assert.equal(usageCache.size(), 1);
+
+    nowMs += _internal.USAGE_BALANCE_CACHE_MS + 1;
+    const exp1 = await _internal.usageOf(async () => auth, {}, { usageCache });
+    assert.equal(exp1.signIn, undefined);
+    assert.doesNotMatch(exp1.error, /asks again/i);
+    assert.match(exp1.error, /站点拒绝了余额查询凭据/);
+    assert.equal(usageCache.size(), 0);
+
+    // Must not enter WAF cooldown: next call retries /api/user/self immediately.
+    const exp2 = await _internal.usageOf(async () => auth, {}, { usageCache });
+    assert.equal(exp2.signIn, undefined);
+    assert.equal(calls.filter(u => u.endsWith('/api/user/self')).length, 3);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('userHeaders and signIn omit Codex headers by default while honoring safe account overrides', async () => {
+  const defaultHeaders = _internal.userHeaders({}, { metadata: { accessToken: 'tok', userId: '99', cookie: 'session=s' } });
+  assert.equal(defaultHeaders['User-Agent'], 'Mozilla/5.0');
+  assert.equal(defaultHeaders.Accept, 'application/json');
+  assert.equal(defaultHeaders.originator, undefined);
+  assert.equal(defaultHeaders.Authorization, 'tok');
+  assert.equal(defaultHeaders['New-Api-User'], '99');
+  assert.equal(defaultHeaders.Cookie, 'session=s');
+
+  const customHeaders = _internal.userHeaders({}, {
+    metadata: {
+      accessToken: 'tok',
+      userId: '99',
+      cookie: 'session=real',
+      headers: [
+        'User-Agent: CustomBrowser/1.0',
+        'X-Custom-Site: 1',
+        'Cookie: evil=1',
+        'Authorization: Bearer evil',
+        'New-Api-User: 0',
+      ].join('\n'),
+    },
+  });
+  assert.equal(customHeaders['User-Agent'], 'CustomBrowser/1.0');
+  assert.equal(customHeaders['X-Custom-Site'], '1');
+  assert.equal(customHeaders.Cookie, 'session=real');
+  assert.equal(customHeaders.Authorization, 'tok');
+  assert.equal(customHeaders['New-Api-User'], '99');
+  assert.equal(customHeaders.originator, undefined);
+
+  // Verify signIn also omits codex_cli_rs / originator and preserves non-reserved metadata.headers.
+  const { calls } = await readUsage(
+    { metadata: { username: 'u', password: 'p', headers: 'X-Login-Trace: ok\noriginator:' } },
+    [json({ success: true, data: { quota: 500000, used_quota: 0, username: 'u' } })],
+  );
+  assert.equal(calls[0].headers['User-Agent'], 'Mozilla/5.0');
+  assert.equal(calls[0].headers.originator, undefined);
+  assert.equal(calls[0].headers['X-Login-Trace'], 'ok');
+});
+
+test('createUsageCache evicts the oldest entry when reaching maxEntries', () => {
+  let nowMs = 1_000;
+  const cache = _internal.createUsageCache({ now: () => nowMs, maxEntries: 3 });
+  cache.setBalance('k1', { balance: '$1.00', windows: [] });
+  cache.setWaf('k2');
+  cache.setBalance('k3', { balance: '$3.00', windows: [] });
+  assert.equal(cache.size(), 3);
+
+  cache.setBalance('k4', { balance: '$4.00', windows: [] });
+  assert.equal(cache.size(), 3);
+  assert.equal(cache.get('k1'), null);
+  assert.equal(cache.get('k2')?.kind, 'waf');
+  assert.equal(cache.get('k3')?.usage.balance, '$3.00');
+  assert.equal(cache.get('k4')?.usage.balance, '$4.00');
 });

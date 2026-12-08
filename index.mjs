@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { explainResponse } from "./response.mjs";
 import { prepareRequest } from "./request.mjs";
 import { loadTextFilter } from "./content-filter.mjs";
@@ -14,6 +15,7 @@ import {
   parseHeaders,
   parseHeaderInput,
   filterCustomHeaders,
+  mergeHeaderMaps,
   resolveRequestHeaders,
   applyHeaders,
 } from "./headers.mjs";
@@ -146,6 +148,10 @@ const CHECKIN_TIMEOUT = 25_000;
 const USAGE_BUDGET_TIMEOUT = 15_000;
 const USAGE_STEP_TIMEOUT = 6_000;
 const USAGE_STAT_TIMEOUT = 4_000;
+const USAGE_BALANCE_CACHE_MS = 5 * 60_000;
+const USAGE_WAF_COOLDOWN_MS = 10 * 60_000;
+const USAGE_CACHE_MAX_ENTRIES = 128;
+const SITE_API_HEADERS = Object.freeze({ Accept: "application/json", "User-Agent": "Mozilla/5.0" });
 
 const siteOf = (id) => SITES[id] ?? SITES.org;
 
@@ -411,15 +417,26 @@ function siteName(auth) {
   return String(meta(auth, "site") ?? "org");
 }
 
-// userHeaders are what a /api/user call carries: the access token, the user
-// id when the account knows it, and the browser cookie that gets past the
-// WAF when the account has one.
-function userHeaders(provider, auth, routeOpts = {}) {
-  const h = { ...headersOf(provider, auth, routeOpts) };
+// siteApiHeaders keeps site web calls (/api/user/*, /api/log/*) decoupled
+// from model-gateway presets (codex_cli_rs, originator, etc.) while honoring
+// non-reserved account-level metadata.headers overrides and explicit unsets.
+function siteApiHeaders(auth) {
+  const custom = filterCustomHeaders(parseHeaders(headersText(auth), { allowEmpty: true }));
+  const h = mergeHeaderMaps(SITE_API_HEADERS, custom);
   for (const existing of Object.keys(h)) {
     const lower = existing.toLowerCase();
-    if (lower === "authorization" || lower === "content-type") delete h[existing];
+    if (h[existing] === "" || lower === "authorization" || lower === "content-type") {
+      delete h[existing];
+    }
   }
+  return h;
+}
+
+// userHeaders are what a /api/user call carries: neutral site headers,
+// the access token, the user id when the account knows it, and the browser
+// cookie that gets past the WAF when the account has one.
+function userHeaders(provider, auth, _routeOpts = {}) {
+  const h = siteApiHeaders(auth);
   const token = userToken(auth);
   if (token) h.Authorization = token;
   if (userId(auth)) h["New-Api-User"] = userId(auth);
@@ -748,16 +765,12 @@ async function storedKeyOf(base, token, id, keyId) {
 // It answers {ok, checkedIn?, balance?, name?, session?, userId?, why?}. The
 // caller decides whether a false `ok` is the account's to fix (wrong password)
 // or nobody's (the site is down), so the reasons stay distinguishable here.
-async function signIn(provider, auth, { signal, timeoutMs = REQUEST_TIMEOUT, routeOpts } = {}) {
+async function signIn(provider, auth, { signal, timeoutMs = REQUEST_TIMEOUT } = {}) {
   const user = String(meta(auth, "username") ?? "").trim();
   const pass = String(meta(auth, "password") ?? "");
   if (!user || !pass) return { ok: false, why: "no-password" };
   if (signal?.aborted) return { ok: false, why: "unreachable" };
-  const h = { ...headersOf(provider, auth, routeOpts) };
-  for (const existing of Object.keys(h)) {
-    const lower = existing.toLowerCase();
-    if (lower === "authorization" || lower === "content-type") delete h[existing];
-  }
+  const h = siteApiHeaders(auth);
   h["Content-Type"] = "application/json";
   let res;
   try {
@@ -943,6 +956,81 @@ function quotaRate(provider) {
   return Number.isFinite(rate) && rate > 0 ? rate : 500000;
 }
 
+function usageCacheKey(provider, auth) {
+  const parts = [
+    siteBase(provider, auth),
+    String(quotaRate(provider)),
+    userId(auth),
+    userToken(auth),
+    parseCookies(cookieText(auth)),
+    String(meta(auth, "username") ?? "").trim(),
+    String(meta(auth, "password") ?? ""),
+  ];
+  return createHash("sha256").update(parts.join("\0")).digest("hex");
+}
+
+function cloneUsageResult(result) {
+  if (!result || typeof result !== "object") return result;
+  return {
+    ...result,
+    windows: Array.isArray(result.windows) ? result.windows.map(w => ({ ...w })) : [],
+  };
+}
+
+function createUsageCache({
+  now = () => Date.now(),
+  balanceTtlMs = USAGE_BALANCE_CACHE_MS,
+  wafCooldownMs = USAGE_WAF_COOLDOWN_MS,
+  maxEntries = USAGE_CACHE_MAX_ENTRIES,
+} = {}) {
+  const entries = new Map();
+  const limit = Number.isFinite(maxEntries) && maxEntries >= 1 ? Math.floor(maxEntries) : USAGE_CACHE_MAX_ENTRIES;
+  const setEntry = (key, value) => {
+    if (!entries.has(key) && entries.size >= limit) {
+      const oldest = entries.keys().next().value;
+      if (oldest !== undefined) entries.delete(oldest);
+    }
+    entries.set(key, value);
+  };
+  return {
+    get(key) {
+      if (!key) return null;
+      const entry = entries.get(key);
+      if (!entry) return null;
+      if (entry.expiresAt <= now()) {
+        entries.delete(key);
+        return null;
+      }
+      return entry;
+    },
+    setBalance(key, usage) {
+      if (!key) return;
+      setEntry(key, {
+        kind: "ok",
+        usage: cloneUsageResult(usage),
+        expiresAt: now() + balanceTtlMs,
+      });
+    },
+    setWaf(key, { loginNoQuota = false } = {}) {
+      if (!key) return;
+      setEntry(key, {
+        kind: "waf",
+        loginNoQuota: Boolean(loginNoQuota),
+        expiresAt: now() + wafCooldownMs,
+      });
+    },
+    delete(key) {
+      if (key) entries.delete(key);
+    },
+    clear() {
+      entries.clear();
+    },
+    size() {
+      return entries.size;
+    },
+  };
+}
+
 // magpie cannot show a percent-free consumption window. Use its text status
 // for partial data so spend never becomes a balance or an invented 0% window.
 async function usageOf(getAuth, provider, options = {}) {
@@ -953,37 +1041,66 @@ async function usageOf(getAuth, provider, options = {}) {
   const auth = await getAuth();
   if (!auth) return { windows: [] };
   const routeOpts = options?.routeOpts;
+  const usageCache = options?.usageCache;
+  const cacheKey = usageCache ? usageCacheKey(provider, auth) : "";
+  const cached = cacheKey ? usageCache.get(cacheKey) : null;
+  if (cached?.kind === "ok") {
+    return cloneUsageResult(cached.usage);
+  }
   const budgetSignal = composeSignal(USAGE_BUDGET_TIMEOUT, outerSignal);
-  const b = await balance(provider, auth, { signal: budgetSignal, timeoutMs: USAGE_STEP_TIMEOUT, routeOpts });
+  const b = cached?.kind === "waf"
+    ? { ok: false, why: "blocked", blocked: true, loginNoQuota: cached.loginNoQuota, fromCooldown: true }
+    : await balance(provider, auth, { signal: budgetSignal, timeoutMs: USAGE_STEP_TIMEOUT, routeOpts });
   if (outerSignal?.aborted) {
     return { error: "AgentRouter：余额查询已取消", windows: [] };
   }
   if (!b.ok) {
+    if (cacheKey) {
+      if (b.expired) usageCache.delete(cacheKey);
+      if (b.blocked && !b.fromCooldown) usageCache.setWaf(cacheKey, { loginNoQuota: Boolean(b.loginNoQuota) });
+    }
     const spend = await spendOf(provider, auth, { signal: budgetSignal, routeOpts });
     if (outerSignal?.aborted) {
       return { error: "AgentRouter：余额查询已取消", windows: [] };
     }
+    const wafRecovery =
+      "不影响模型调用；可在站点控制台查看实时余额，或在浏览器通过站点验证后更新账号 cookie 临时恢复（阿里云 WAF 票据过期后会再次触发）";
+    const wafTransient = "WAF challenge, asks again after cooldown";
     if (spend.ok) {
-      const reason = b.blocked
-        ? (b.loginNoQuota ? "余额接口被滑动验证码拦截，且登录响应未返回有效额度" : "余额接口被滑动验证码拦截")
-        : b.expired ? "站点拒绝了余额查询凭据，请核对用户名密码或访问令牌" : "余额接口未返回可用余额";
+      if (b.blocked) {
+        const detailParts = ["余额接口被滑动验证码拦截"];
+        if (b.loginNoQuota) detailParts.push("且登录响应未返回有效额度");
+        if (b.fromCooldown) detailParts.push("冷却期内暂缓重试");
+        const detail = detailParts.join("，");
+        return {
+          error: `AgentRouter：累计消耗 $${spend.spent.toFixed(2)}；剩余额度未知（${detail}；${wafTransient}）。${wafRecovery}`,
+          windows: [],
+          signIn: "kept",
+        };
+      }
+      const reason = b.expired ? "站点拒绝了余额查询凭据，请核对访问令牌、Cookie 或用户 ID" : "余额接口未返回可用余额";
       return {
-        error: `AgentRouter：累计消耗 $${spend.spent.toFixed(2)}；剩余额度未知（${reason}）。读取余额需有效的 Cookie/访问令牌和用户 ID，或站点用户名密码；Cookie 不能保证通过验证码`,
+        error: `AgentRouter：累计消耗 $${spend.spent.toFixed(2)}；剩余额度未知（${reason}）。读取余额需有效的 Cookie 或访问令牌与用户 ID；Cookie 不能保证通过验证码`,
         windows: [],
+      };
+    }
+    if (b.blocked) {
+      return {
+        error: b.loginNoQuota
+          ? `AgentRouter：余额接口被滑动验证码拦截，且登录响应未返回有效额度${b.fromCooldown ? "，冷却期内暂缓重试" : ""}，剩余额度未知（未覆写为 $0.00；${wafTransient}）。${wafRecovery}`
+          : `AgentRouter：余额接口被滑动验证码拦截${b.fromCooldown ? "（冷却期内暂缓重试）" : ""}，剩余额度未知（${wafTransient}）。${wafRecovery}`,
+        windows: [],
+        signIn: "kept",
       };
     }
     const why =
       b.expired
-        ? "AgentRouter：站点拒绝了凭据，请核对用户名密码、访问令牌或 Cookie 及用户 ID"
-        : b.blocked
-          ? (b.loginNoQuota
-            ? "AgentRouter：余额接口被滑动验证码拦截，且登录响应未返回有效额度，剩余额度未知（未覆写为 $0.00）"
-            : "AgentRouter：余额接口被滑动验证码拦截，剩余额度未知。Cookie 不能保证通过验证码；可尝试有效的站点用户名密码读取余额")
-          : b.why === "no-token"
-            ? "AgentRouter：账号里没有访问令牌，也没有浏览器 Cookie，无法读取余额（个人设置 → 访问令牌）"
-            : b.why === "no-quota"
-              ? "AgentRouter：站点没有返回额度字段"
-              : `AgentRouter：无法读取余额（${b.why}）`;
+        ? "AgentRouter：站点拒绝了凭据，请核对访问令牌、Cookie 或用户 ID"
+        : b.why === "no-token"
+          ? "AgentRouter：账号里没有访问令牌，也没有浏览器 Cookie，无法读取余额（个人设置 → 访问令牌）"
+          : b.why === "no-quota"
+            ? "AgentRouter：站点没有返回额度字段"
+            : `AgentRouter：无法读取余额（${b.why}）`;
     return { error: why, windows: [] };
   }
   const bal = b.balance;
@@ -1006,7 +1123,7 @@ async function usageOf(getAuth, provider, options = {}) {
   const usedPct = whole > 0 ? Math.min(100, Math.max(0, (spent / whole) * 100)) : 0;
   const remainingPct = Math.max(0, 100 - usedPct);
 
-  return {
+  const result = {
     plan: bal.name || undefined,
     balance: `$${left.toFixed(2)}`,
     windows: [
@@ -1021,6 +1138,8 @@ async function usageOf(getAuth, provider, options = {}) {
       },
     ],
   };
+  if (cacheKey) usageCache.setBalance(cacheKey, result);
+  return cloneUsageResult(result);
 }
 
 // A completed login and a confirmed reward are different results.
@@ -1318,6 +1437,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
   codexHeaders = instanceCodexHeaders;
   activePluginOptions = () => instanceOptions;
   const routeOpts = () => ({ pluginOptions: instanceOptions, codexHeadersEnabled: instanceCodexHeaders() });
+  const usageCache = createUsageCache();
   const portableResponses = () => input?.magpie?.option?.(PROVIDER, "portable-responses") !== false;
   const textFilterEnabled = () => input?.magpie?.option?.(PROVIDER, "text-filter") !== false;
   const sessionRepairEnabled = () => input?.magpie?.option?.(PROVIDER, "codex-session-repair") === true;
@@ -1554,7 +1674,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
         };
       },
 
-      usage: (getAuth, provider, opts) => usageOf(getAuth, provider, { ...opts, routeOpts: routeOpts() }),
+      usage: (getAuth, provider, opts) => usageOf(getAuth, provider, { ...opts, routeOpts: routeOpts(), usageCache }),
       checkin: (getAuth, provider) => checkinOf(getAuth, provider, { routeOpts: routeOpts() }),
 
       // Switches the user can turn on the provider's editor.
@@ -1625,10 +1745,17 @@ export const _internal = {
   isSafeRequestUrl,
   siteBase,
   userHeaders,
+  createUsageCache,
+  usageCacheKey,
+  usageOf,
   masked,
   isURLish,
   declaredModels,
   USAGE_BUDGET_TIMEOUT,
   USAGE_STEP_TIMEOUT,
   USAGE_STAT_TIMEOUT,
+  USAGE_BALANCE_CACHE_MS,
+  USAGE_WAF_COOLDOWN_MS,
+  USAGE_CACHE_MAX_ENTRIES,
+  SITE_API_HEADERS,
 };
