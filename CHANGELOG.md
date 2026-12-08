@@ -2,7 +2,14 @@
 
 [使用说明](<README.md>) · [优化设计与兼容边界](<docs/OPTIMIZATION.md>)
 
-本页记录源码行为，当前版本为 **0.1.17**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+本页记录源码行为，当前版本为 **0.1.18**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+
+## 0.1.18 — 2026-12-08
+
+- **余额查询缓存、WAF 退避冷却与 Magpie 历史余额保留（[Issue #27](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/27)）**：在 [index.mjs](<index.mjs>) 中为每个插件实例新增有界（上限 128 条、SHA-256 凭据摘要键，不保存明文凭据）的 `createUsageCache`：成功余额读数缓存 **5 分钟**（降低 Magpie 1 分钟刷新对 `/api/user/self` 的冲击），触发阿里云 WAF 滑块后进入 **10 分钟退避冷却**（冷却期内跳过 `/api/user/self` 与 `/api/user/login`，直走免 WAF 的 `spendOf()` 回报实时累计消耗）；更新账号 `cookie`、`accessToken`、`userId`、`site`、`username`/`password` 或 `quotaPerUnit` 时指纹立即变化并立刻解除冷却；凭据失效（`expired`）时清除缓存、不进冷却、不伪装瞬态错误。
+- **兼容 Magpie `keepLast` 历史余额保留与可执行恢复指引**：WAF 拦截报错显式返回 `signIn: "kept"`（防止误标账号登出）并附带瞬态重试标记 `WAF challenge, asks again after cooldown`（命中 Magpie `keepLast` 的 `passing` 规则且不命中 `readDeferred`/`signInGone`），让 Magpie 原生保留上次成功余额与 `asOf` 时间戳同时在 `ReadError` 展示最新累计消耗；移除过时的「或站点用户名密码」误导，改为明确恢复指引（不影响模型调用；可在站点控制台查看实时余额，或在浏览器通过站点验证后更新账号 `cookie` 临时恢复，并诚实提示阿里云 WAF 票据过期后会再次触发），继续保留 `#21` 占位 `0 / 0` 防覆写语义。
+- **站内接口请求头与模型网关解耦**：`userHeaders()` 与 `signIn()` 改用中性站点头 `SITE_API_HEADERS`（`Accept: application/json`、`User-Agent: Mozilla/5.0`），不再向 `/api/user/*`、`/api/log/*` 注入模型网关专用的 `codex_cli_rs/0.101.0` 和 `originator: codex_cli_rs`；仍支持账号级非保留 `metadata.headers` 覆盖/显式清除并拦截保留鉴权头，模型网关 `/v1/*` 与 `/v1beta/*` 行为不变。
+- **测试与文档同步**：本地通过 **Node.js 497 项、policy 14 项、Python 2 项**回归（[usage.test.mjs](<usage.test.mjs>) 新增 8 组缓存/冷却/WAF 契约/站点头回归用例），并在 `wap-vps` 生产环境完成 `0.1.18-dev.1` 试部署复审（4 个账号历史余额均通过 `quotas.json` 恢复显示并同步展示最新累计消耗与恢复指引）；npm 安装示例、登录流程与升级指南固定到 0.1.18，README 保持仅展示近三个版本（0.1.18 / 0.1.17 / 0.1.16）的改动日志，更早历史完整保留在本页。
 
 ## 0.1.17 — 2026-12-07
 

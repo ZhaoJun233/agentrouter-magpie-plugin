@@ -8,10 +8,16 @@
 - [安全政策](<SECURITY.md>)：敏感信息处理与私密漏洞报告。
 
 - [优化设计与升级指南](<docs/OPTIMIZATION.md>)：问题背景、与参考项目的取舍、兼容边界、升级/回滚与本地验证。
-- [更新日志](<CHANGELOG.md>)：0.1.17 Antigravity（`agy`）请求头预设、Gemini 专用隔离与自定义请求头面板、0.1.16 余额防超时、401 客户端拒接防误标与面板布局稳定化、0.1.15 安全边界加固与 Magpie 协议/模型/Responses 升级及更早历史版本的完整记录。
+- [更新日志](<CHANGELOG.md>)：0.1.18 余额查询缓存、WAF 10 分钟退避冷却、Magpie 历史余额保留与恢复指引、0.1.17 Antigravity（`agy`）请求头预设、Gemini 专用隔离与自定义请求头面板、0.1.16 余额防超时、401 客户端拒接防误标与面板布局稳定化及更早历史版本的完整记录。
 - [本地签到说明](<LOCAL-CHECKIN.md>)：独立签到工具的使用与安全边界。
 
 > 仓库源码更新不等于 npm 发布或你的网关已升级。请按升级指南自行验证；不要把真实 Cookie、访问令牌、私有词表或抓包提交到仓库。
+
+### 0.1.18：余额查询缓存、WAF 退避冷却、历史余额保留与恢复指引
+
+- **5 分钟余额缓存与 10 分钟 WAF 退避冷却**：为每个插件实例增加基于凭据 SHA-256 摘要的有界缓存 `createUsageCache`（上限 128 条，[Issue #27](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/27)），成功读数缓存 5 分钟，触发 `/api/user/self` 阿里云滑块后进入 10 分钟冷却并直接走 `spendOf()` 回报实时累计消耗；更新账号 `cookie`、`accessToken`、`userId` 或切换站点立即失效冷却并重探，凭据失效（`expired`）时清除缓存且不进冷却。
+- **保留 Magpie 历史余额与明确恢复指引**：WAF 拦截报错显式返回 `signIn: "kept"` 并附带 `WAF challenge, asks again after cooldown`（兼容 Magpie `keepLast` 的 `passing` 规则），保留上次成功余额与 `asOf` 时间戳同时在状态展示最新累计消耗；移除过时的站点密码提示，明确「不影响模型调用，可在站点控制台查看实时余额或更新浏览器 `cookie` 临时恢复」。
+- **站内接口请求头与模型网关解耦**：`userHeaders()` 与 `signIn()` 改用中性站点头（`Accept: application/json`、`User-Agent: Mozilla/5.0`），不再向 `/api/user/*`、`/api/log/*` 发送模型网关的 `codex_cli_rs` 与 `originator`，模型调用链路不变。
 
 ### 0.1.17：Antigravity（agy）请求头预设、Gemini 专用覆盖与自定义请求头面板
 
@@ -29,13 +35,7 @@
 - **401 客户端拒接防误标过期与连锁切号**：[response.mjs](<response.mjs>) 在 64 KiB / 2s 边界内识别 `401 unauthorized client detected`，转为 HTTP `400` 并附带 `X-Magpie-Sign-In: kept`，防止关闭 `send-codex-headers` 或使用非白名单 `User-Agent` 时导致账号被误标过期（`lapsed`）及连锁切号；真实 `invalid_api_key` 等其他 401 原样透传。[index.mjs](<index.mjs>) 同步强化了 `send-codex-headers` 说明与 `modelsOf` 401 诊断提示。
 - **校验面板首屏稳定与样式优化**：[ui/model-guard.html](<ui/model-guard.html>) 与 [ui/model-guard.css](<ui/model-guard.css>) 默认以开启态绘制（消除首次高度跳变）、融合 `--magpie-card` 背景并收紧行距；若在旧版 Magpie 编辑页仍看到面板与「高级」重叠（上游 `#7570` 宿主 CSS 问题），请将 Magpie 升级至 `2026-12-02` 之后版本。
 
-### 0.1.15：安全边界加固与 Magpie 协议/模型/Responses 升级
-
-- **控制面与本地文件安全加固**：修复 PR 策略循环剥离嵌套/未闭合 HTML 注释、本地签到文件先打开描述符再校验消除 TOCTOU 竞态、控制面与模型清单请求显式设置 `redirect: "error"` 并收敛敏感错误回显、实现 `jsonOrText` 有界读取（默认 128 KiB / 模型列表 1 MiB，保留大体积 HTML WAF 识别），并在注入密钥前校验请求地址合法性及过滤保留传输头（[index.mjs](<index.mjs>)、[local-checkin.mjs](<local-checkin.mjs>)、[pr-policy.cjs](<.github/scripts/pr-policy.cjs>)）。
-- **Magpie 元数据、缓存保护与多协议支持**：补齐 `magpie.{name,icon,summary}` 与 `auth.website`；`modelsOf` 降级时附加 `Symbol.for("magpie.fellBack")` 避免覆写宿主缓存并响应宿主 `signal`；默认声明模型更新为 `gpt-6.2-sol` / `gpt-6.2-astra`（内置 1.05M 上下文、视觉输入与思考强度 `variants`），新增纯 Anthropic 模型识别（`@ai-sdk/anthropic` + `/messages` 注入 `x-api-key`），以及补充 `originator: "codex_cli_rs"` 并保留合法 `codex_cli_rs/*`、`claude-cli/*`、`claude-code/*` 来路 UA。
-- **Responses 压缩/计数路径与工具 Schema 清理**：[request.mjs](<request.mjs>) 新增支持 `/responses/compact` 与 `/responses/input_tokens`（不注入 `store: false`）、保护无 `type` 纯 `{ id }` 引用、支持 `custom_tool_call` / `custom_tool_call_output` / `additional_tools` 内联，并随 `portableResponses` 清理非 `strict` 工具 `parameters.required` 中的悬空字段与空 `required: []`。
-
-> 更早版本（0.1.14 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.17**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
+> 更早版本（0.1.15 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.18**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
 
 ## 快速上手
 
@@ -49,19 +49,19 @@
 
 ```bash
 # 在有 Node.js / npm 的终端查询目标版本；确认可用后再安装
-npm view opencode-agentrouter-auth@0.1.17 version --registry=https://registry.npmjs.org
+npm view opencode-agentrouter-auth@0.1.18 version --registry=https://registry.npmjs.org
 
 # Docker：查询成功后安装，容器名按你的实际部署修改
-docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.17
+docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.18
 
 # 或者，本地 / 原生进程部署
-magpie plugin add npm:opencode-agentrouter-auth@0.1.17
+magpie plugin add npm:opencode-agentrouter-auth@0.1.18
 ```
 
 - Docker 与原生进程命令二选一。安装后用 `magpie plugin list --json`（Docker 中在命令前加 `docker exec magpie`）核对插件，再在面板检查 AgentRouter 的插件选项和登录状态。
 - 如果版本查询返回 `E404`，该版本在所查 registry 尚不可用；不要把源码版本号当成 npm 已发布证明，可改用下方源码安装。若仅宿主安装失败，可运行 `magpie plugin registry` 检查它实际使用的 registry；查询命令不会替你修改宿主设置。
 - 已用本地目录安装的用户，继续更新原目录即可；不要直接再添加一份 npm 插件。先备份并确认宿主如何关联插件路径、认证及选项，再决定是否迁移，避免重复注册或丢失原配置。
-- 固定 `@0.1.17` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
+- 固定 `@0.1.18` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
 - 已通过 npm 安装的用户，升级或降级前须确认当前宿主的**单包替换方式以及认证/选项保留行为**；未确认前暂停操作，不直接重复执行 `plugin add`。旧版本也须经 npm 查询确认存在，不能假设仓库旧版本都已发布。下方[升级/回滚指南](<docs/OPTIMIZATION.md#11-升级与回退>)针对本地包/目录备份，不是已验证的 npm 定点降级流程。
 
 #### Docker 源码安装
@@ -89,9 +89,9 @@ magpie plugin add /path/to/agentrouter-magpie-plugin
 
 ---
 
-### 2. 登录并绑定账号（0.1.17）
+### 2. 登录并绑定账号（0.1.18）
 
-以下流程适用于已加载 0.1.17 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
+以下流程适用于已加载 0.1.18 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
 ```bash
 docker exec -it magpie magpie plugin login agentrouter
 # 非 Docker 环境直接运行：magpie plugin login agentrouter
