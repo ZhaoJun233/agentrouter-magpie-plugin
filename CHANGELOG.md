@@ -2,7 +2,13 @@
 
 [使用说明](<README.md>) · [优化设计与兼容边界](<docs/OPTIMIZATION.md>)
 
-本页记录源码行为，当前版本为 **0.1.18**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+本页记录源码行为，当前版本为 **0.1.19**。npm 可用版本以官方 registry 查询为准；文档和源码更新不代表远程网关升级或模型验证成功。
+
+## 0.1.19 — 2026-12-09
+
+- **Gemini Native 工具与结构化输出 Schema 数值归一化**：在 [request.mjs](<request.mjs>) 新增 `normalizeGeminiSchemas()` 与 `prepareGeminiRequest()`，针对 `POST .../models/*:generateContent` 与 `:streamGenerateContent` 的明文 JSON 请求（上限 32 MiB / 2s，快速正则短路跳过无需改写的请求），将 `tools[].functionDeclarations`（及 snake_case）下的 `parameters` / `parametersJsonSchema` / `response` / `responseJsonSchema` 与 `generationConfig.responseSchema` / `responseJsonSchema` 中以 proto3 JSON 字符串编码的数值约束关键字（`minItems`、`maxItems`、`minLength`、`maxLength`、`minProperties`、`maxProperties`、`minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf` 及 snake_case 变体）规范化为 JSON 数字，修复 Antigravity（`agy`）等客户端调用 `gemini-4-carbon` 时触发的 HTTP 400 `value at properties.steps.maxItems must be a number`。数据关键字（`default`、`enum`、`example`、`const`）、非数字字符串与超出安全整数范围的值保持原样，不执行 Responses 文本过滤或历史内联。
+- **瞬态错误正文隔离，避免 Magpie 误判为 413 `request_too_large`**：在 [response.mjs](<response.mjs>) 的 `transientFailureResponse()` 中镜像 Magpie 宿主的 `bodyCapWords` 规则（`BODY_CAP_WORDS`）；当已按上游状态码或错误码判定为瞬态错误（`429` / `500` / `502` / `503` / `504`）且上游原文或 `code` 含有易触发字节上限改写的词组时，将截断至 256 字符、URL 编码且安全处理孤立代理项的上游原文移至响应头 `x-agentrouter-upstream-error`，响应体改为提示说明，防止上游繁忙（如 503）被 Magpie 误转成 413 `request_too_large` 进而诱发 Codex 等客户端误触发上下文压缩循环。
+- **测试与文档同步**：本地通过 **Node.js 501 项、policy 14 项、Python 2 项**回归（[gemini-compat.test.mjs](<gemini-compat.test.mjs>) 与 [response-bounds.test.mjs](<response-bounds.test.mjs>) 新增 4 项回归用例），并在 `wap-vps` 生产环境完成 `0.1.19-dev.1` 试部署复审（`group/gemini-4-carbon:streamGenerateContent?alt=sse` 的数字与字符串 `maxItems` 请求均返回 `200`，`gpt-6.2-sol` `/v1/responses` 冒烟返回 `200 completed`）；npm 安装示例、登录流程与升级指南固定到 0.1.19，README 保持仅展示近三个版本（0.1.19 / 0.1.18 / 0.1.17）的改动日志，更早历史完整保留在本页。
 
 ## 0.1.18 — 2026-12-08
 

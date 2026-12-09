@@ -1,8 +1,10 @@
-# 0.1.18 优化与兼容边界
+# 0.1.19 优化与兼容边界
 
 [使用说明](<../README.md>) · [版本记录](<../CHANGELOG.md>) · [MIT 许可](<../LICENSE>)
 
-本文说明 **0.1.18** 的余额查询成功缓存（5 分钟）与阿里云 WAF 退避冷却（10 分钟）、兼容 Magpie `keepLast` 历史余额保留（`asks again` / `signIn: "kept"`）、站内接口中性请求头与恢复指引，**0.1.17** 的 Antigravity（`agy`）与多客户端请求头预设、Gemini 专用隔离及「自定义请求头」提供商面板，**0.1.16** 的余额查询超时预算与回退优化、401 `unauthorized client detected` 防误标过期与面板首屏稳定化，0.1.15 的控制面与本地文件安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据升级及 `/responses/compact` 与工具 Schema 清理，0.1.14 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.1.18，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
+本文说明 **0.1.19** 的 Gemini Native Schema 数值约束归一化（[request.mjs](<../request.mjs>)）与瞬态错误正文防误判 413 `request_too_large` 隔离（[response.mjs](<../response.mjs>)），**0.1.18** 的余额查询成功缓存（5 分钟）与阿里云 WAF 退避冷却（10 分钟）、兼容 Magpie `keepLast` 历史余额保留（`asks again` / `signIn: "kept"`）、站内接口中性请求头与恢复指引，**0.1.17** 的 Antigravity（`agy`）与多客户端请求头预设、Gemini 专用隔离及「自定义请求头」提供商面板，**0.1.16** 的余额查询超时预算与回退优化、401 `unauthorized client detected` 防误标过期与面板首屏稳定化，0.1.15 的控制面与本地文件安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据升级及 `/responses/compact` 与工具 Schema 清理，0.1.14 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.1.19，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
+
+0.1.19 解决两类线上兼容性问题：（1）Antigravity（`agy`）等客户端按 proto3 JSON 规范将 Gemini Schema 的 `int64` 字段（如 `maxItems`）序列化为字符串（`"12"`），触发 AgentRouter `gemini-4-carbon` 渠道 HTTP 400 `value at properties.steps.maxItems must be a number`。在 [request.mjs](<../request.mjs>) 中为 `POST .../models/*:generateContent` / `:streamGenerateContent` 新增 `normalizeGeminiSchemas()` 与 `prepareGeminiRequest()`（32 MiB / 2s 有界读取 + 快速正则短路），仅将工具声明与 `responseSchema` 中的数值约束关键字（`minItems`/`maxItems`/`minLength`/`maxLength`/`minProperties`/`maxProperties`/`minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`multipleOf` 及 snake_case）转为 JSON 数字，不触碰 `default`/`enum`/`example`/`const` 等数据关键字，也不对 Gemini 正文执行 Responses 过滤或历史内联；（2）当上游 429/500/502/503/504 瞬态错误的原文或 `code` 含有命中 Magpie 宿主 `bodyCapWords` 的短语时，宿主可能误将 503 繁忙改写为 413 `request_too_large`，诱发 Codex 误触发上下文压缩循环。在 [response.mjs](<../response.mjs>) 的 `transientFailureResponse()` 中镜像 `BODY_CAP_WORDS`，将命中时的截断（256 字符）URL 编码原文移入响应头 `x-agentrouter-upstream-error`，保持原始瞬态状态码与排障信息。已在 `wap-vps` 完成 `0.1.19-dev.1` 生产试部署复审。
 
 0.1.18 响应 [Issue #27](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/27) 解决 `/api/user/self` 在阿里云 WAF 短时放行票据过期与高频轮询下触发滑块后、Magpie 丢失上次成功余额且缺乏恢复指引的问题：在 [index.mjs](<../index.mjs>) 为每个插件实例引入基于凭据 SHA-256 摘要的有界 `createUsageCache`（上限 128 条，5 分钟成功缓存 + 10 分钟 WAF 退避冷却；更新 `cookie`/`accessToken`/`userId`/`site` 立即失效冷却，`expired` 清除缓存不进冷却）；在 WAF 拦截返回 `signIn: "kept"` 并附带 `WAF challenge, asks again after cooldown` 以触发 Magpie 原生 `keepLast` 保留历史余额与 `asOf`，同时展示最新累计消耗与控制台/临时重抓 `cookie` 恢复路径；并将 `userHeaders()` / `signIn()` 改为中性站点头 `SITE_API_HEADERS`（不再向 `/api/user/*`、`/api/log/*` 发送模型网关的 `codex_cli_rs` 与 `originator`）。已在 `wap-vps` 完成 `0.1.18-dev.1` 生产试部署复审（4 个账号历史余额恢复显示并展示最新累计消耗）。
 
@@ -274,11 +276,12 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
 
 ## 11. 升级与回退
 
-1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.1.18 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
+1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.1.19 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
 2. 在受保护的位置备份当前插件版本、私有词表及宿主管理的配置；不要将凭据备份加入公开仓库。
 3. 使用已核验的完整本地包或完整插件目录升级，不能只覆盖入口文件。[body-inspection.mjs](<../body-inspection.mjs>) 与 0.1.10 新增的 [session-repair.mjs](<../session-repair.mjs>) 是运行时必需模块；0.1.13 起必需 [model-guard.mjs](<../model-guard.mjs>) 及 `ui/` 面板文件，0.1.14 起还必需 [model-notice.mjs](<../model-notice.mjs>)，0.1.17 起还必需 [headers.mjs](<../headers.mjs>) 及 `ui/request-headers.{html,js,css}`，漏带会导致加载或面板失败。
 4. 无需迁移认证字段或环境变量；升级前后核对旧 key、site 和其他设置不变，不必重新登录。新增有损开关默认关闭，旧开关值不改写。重新加载插件，让运行中的 loader 使用新源码与规则快照。先确认独立开关组合符合自己的使用意图。
 5. 如只需停用正文变换，可关闭三个正文选项；这不会停用响应诊断。需要完整回退时，恢复此前验证过的完整版本并重新加载，不混用新旧模块。
+   回退到 0.1.18 会失去 Gemini Native Schema 数值约束归一化（[request.mjs](<../request.mjs>)）与瞬态错误正文防误判 413 `request_too_large` 隔离（[response.mjs](<../response.mjs>)）。
    回退到 0.1.17 会失去余额 5 分钟成功缓存与 10 分钟 WAF 退避冷却、WAF 拦截下的 Magpie 历史余额保留（`asks again` / `signIn: "kept"`）与恢复指引，以及 `/api/user/*` 去 Codex 请求头隔离（[Issue #27](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/27)）。
    回退到 0.1.16 会失去 Antigravity（`agy`）及多客户端请求头预设（[headers.mjs](<../headers.mjs>)）、Gemini 专用头隔离与「自定义请求头」面板（`ui/request-headers.{html,js,css}`）。
    回退到 0.1.15 会失去余额查询 15s 预算与 billing 优先回退（在 WAF 场景下可能再次触发 Magpie 20s `context deadline exceeded`）、401 `unauthorized client detected` 防误标账号过期（`X-Magpie-Sign-In: kept`）保护及面板首屏布局稳定优化。
@@ -304,6 +307,8 @@ npm pack --dry-run
 ```
 
 Python 命令仅执行维护脚本的测试部分，不调用 Docker。这些回归不需要真实账号或凭据；不要用真实登录或生产请求替代合成回归。
+
+0.1.19 发布准备在 Windows、Node.js v24.22.1、Python 3.13.12 上完成 **Node.js 501 项、policy 14 项、Python 2 项**本地回归；打包预检为 25 个文件，不包含测试文件、私有词表、凭据或会话记录，并已在生产环境完成 `0.1.19-dev.1` 试部署复审。
 
 0.1.18 发布准备在 Windows、Node.js v24.22.1、Python 3.13.12 上完成 **Node.js 497 项、policy 14 项、Python 2 项**本地回归；打包预检为 25 个文件，不包含测试文件、私有词表、凭据或会话记录，并已在生产环境完成 `0.1.18-dev.1` 试部署复审。
 
@@ -335,10 +340,10 @@ PR 作者报告的真实账号复测为 2 次 `/api/token` 请求、0 次 `/api/
 
 - [读取器回归](<../body-inspection.test.mjs>)：精确字节界限、多字节、错误长度头、慢流、取消、UTF-8 和读取失败。
 - [响应保留性回归](<../response-preservation.test.mjs>)：错误叶子、包装层状态、递归预算、业务否决、未知形状和重复事件字段。
-- [流式回归](<../loader-stream.test.mjs>) 与 [响应边界回归](<../response-bounds.test.mjs>)：成功原始字节、早期/后期失败、超限、超时、在途读取、取消与背压。
+- [流式回归](<../loader-stream.test.mjs>) 与 [响应边界回归](<../response-bounds.test.mjs>)：成功原始字节、早期/后期失败、超限、超时、在途读取、取消、背压，以及瞬态错误命中 `BODY_CAP_WORDS` 时将截断且 URL 编码的上游原文移至 `x-agentrouter-upstream-error` 响应头。
 - [文本过滤回归](<../content-filter.test.mjs>) 与 [请求内联回归](<../request-replay.test.mjs>)：四种开关组合、空/非空概率数据、无变化字节、幂等性、工具及不透明状态保留。
 - [会话清理回归](<../session-repair.test.mjs>)：默认关闭、仅布尔 `true` 开启、请求间即时切换、客户端输入保留、工具关联、空输入/不透明工具零请求、独立开关组合及既有读取边界。
-- [Gemini 兼容回归](<../gemini-compat.test.mjs>)：按 `supported_endpoint_types`（及 `gemini-*` 兜底）分流至 `@ai-sdk/google` `/v1beta`、1M 上下文与 `variants` 声明、`/v1/models/...` → `/v1beta/models/...` 路径归一化、`x-goog-api-key` 与 Codex UA 协同、Gemini 正文免于 `/responses` 改写及单元素数组错误封套处理。
+- [Gemini 兼容回归](<../gemini-compat.test.mjs>)：按 `supported_endpoint_types`（及 `gemini-*` 兜底）分流至 `@ai-sdk/google` `/v1beta`、1M 上下文与 `variants` 声明、`/v1/models/...` → `/v1beta/models/...` 路径归一化、`x-goog-api-key` 与 Codex UA 协同、Gemini Schema 数值约束归一化（含工具声明与 `responseSchema`、保留数据关键字与无变化透传）、Gemini 正文免于 `/responses` 改写及单元素数组错误封套处理。
 - [模型校验回归](<../model-guard.test.mjs>)：Gemini Native / Responses / Chat / Anthropic 协议模型元数据校验、末尾与变更模型字段暂存、可配置 `maxModelAttempts` 与 `modelGuardEnabled` 开关、`modelSuffix` 目录主名称解析与 `allowModelSuffixes` 放行/拦截规则、`modelMismatchNotifications`（`model-notice.mjs`）非阻塞日志与 `magpie.tag` 标注、不可重放请求流快照、取消与 64 MiB / 10 分钟边界、面板沙箱交互资源、`URIError` 与非 JSON 请求透传、零输出前置错误保留及终态 400 防二次改写。
 - [请求头与面板回归](<../headers.test.mjs>)：`agy` / `agy-hub` / `agy-sdk` / `codex` / `claude-code` / `opencode` / `none` 预设与别名规范化、`userAgent` / `geminiUserAgent` 语法糖、Gemini `/v1beta` 路由隔离、多层优先级合并与 `originator` 抑制/显式清除、保留头与 CRLF/超限拦截、来路 UA 透传与「自定义请求头」面板沙箱/校验/保存隔离。
 - [用量与 WAF 冷却回归](<../usage.test.mjs>)：5 分钟成功余额缓存与深拷贝防污染、10 分钟 WAF 退避冷却、凭据变更立即失效冷却、冷却期满恢复、Magpie `passing` / `signIn: "kept"` 与恢复指引契约、`expired` 失效清缓存、站内 `userHeaders`/`signIn` 去 Codex 头与 128 条上限淘汰。
