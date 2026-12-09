@@ -11,6 +11,22 @@ const TOKEN_RATE_LIMIT = /exceeded\s+token\s+rate\s+limit/i;
 const UNAUTHORIZED_CLIENT = /unauthorized\s+client\s+detected/i;
 const TRANSIENT_STATUSES = [429, 500, 502, 503, 504];
 const TRANSIENT_CODES = ["rate_limit_exceeded", "server_error", "overloaded_error", "high_demand"];
+// Magpie reads an error body whose words say a request is over a byte cap as
+// one (internal/gateway/body_cap.go bodyCapWords, mirrored here) and turns it
+// into a 413 request_too_large; Codex takes that as a full context window and
+// compacts, and its compaction meets the same busy upstream. A transient
+// verdict below comes from the upstream's own status or code, so such words in
+// its message are not the cause: they leave the body and go on in a header.
+const BODY_CAP_WORDS = /request[ _](body|entity|payload)( size)?( is| was)? (too large|too big|over|larger than|exceeds?|exceeded)|request body is [\d.]+ ?[kmg]i?b|payload too large|entity too large|request_too_large|(body|request|payload) (size )?(exceeds?|exceeded|is over|is larger than) (the )?(max|limit|\d)|length limit exceeded|maximum allowed number of bytes|limit for one request|(max(imum)?|request) (request |body )*size (limit )?(exceeded|of)/i;
+const UPSTREAM_HEADER = "x-agentrouter-upstream-error";
+const UPSTREAM_HEADER_CHARS = 256;
+
+// A header value is ASCII: the clipped upstream text, URL-encoded.
+function headerText(text) {
+  const clipped = Array.from(text).slice(0, UPSTREAM_HEADER_CHARS).join("");
+  try { return encodeURIComponent(clipped); }
+  catch { return encodeURIComponent(clipped.replace(/[\uD800-\uDFFF]/g, "\uFFFD")); } // lone surrogates
+}
 
 const messageText = value => typeof value.message === "string" && value.message
   ? value.message : typeof value.msg === "string" ? value.msg : "";
@@ -107,15 +123,23 @@ function transientFailureResponse(e, originalHeaders, retryAfterSeconds) {
     /currently experiencing high demand/i.test(e.message ?? "");
   const status = numericStatus ?? (rateLimited ? 429 : busy ? 503 : code === "server_error" ? 500 : null);
   if (!status) return null;
+  const upstream = typeof e.message === "string" ? e.message : "";
+  const upstreamCode = typeof e.code === "string" && BODY_CAP_WORDS.test(e.code) ? null : e.code;
+  const misleading = BODY_CAP_WORDS.test(upstream) || upstreamCode !== e.code;
+  const headers = status === 429 ? rateLimitHeaders(originalHeaders, retryAfterSeconds) : changedHeaders(originalHeaders);
+  if (misleading) {
+    const raw = [upstreamCode === e.code ? "" : `[${e.code}]`, upstream].filter(Boolean).join(" ");
+    headers.set(UPSTREAM_HEADER, headerText(raw));
+  }
   return new Response(JSON.stringify({ error: {
-    code: e.code ?? status,
+    code: upstreamCode ?? status,
     type: rateLimited ? "agent_router_upstream_rate_limit" : busy ? "agent_router_upstream_busy" : "agent_router_upstream_error",
     message: rateLimited
       ? "AgentRouter 上游报告了速率限制。请按 Retry-After 或上游等待提示重试；插件未自动重试。"
       : busy ? "AgentRouter 上游当前繁忙。请稍后再试；插件未自动重试。"
         : "AgentRouter 上游报告了暂时性服务错误。请稍后再试；插件未自动重试。",
-    upstream: typeof e.message === "string" ? e.message : "",
-  } }), { status, headers: status === 429 ? rateLimitHeaders(originalHeaders, retryAfterSeconds) : changedHeaders(originalHeaders) });
+    upstream: misleading ? `上游原文已移到响应头 ${UPSTREAM_HEADER}（URL 编码）` : upstream,
+  } }), { status, headers });
 }
 
 function failureResponse(value, originalHeaders, retryAfterSeconds) {

@@ -37,6 +37,46 @@ test("approved busy phrase is classified only in explicit non-business errors", 
   }
 });
 
+// Mirror of magpie internal/gateway/body_cap.go bodyCapWords: a body that
+// matches is turned into a 413 request_too_large by the host.
+const HOST_BODY_CAP_WORDS = /request[ _](body|entity|payload)( size)?( is| was)? (too large|too big|over|larger than|exceeds?|exceeded)|request body is [\d.]+ ?[kmg]i?b|payload too large|entity too large|request_too_large|(body|request|payload) (size )?(exceeds?|exceeded|is over|is larger than) (the )?(max|limit|\d)|length limit exceeded|maximum allowed number of bytes|limit for one request|(max(imum)?|request) (request |body )*size (limit )?(exceeded|of)/i;
+
+test("transient verdicts keep byte-cap wording out of the body so the host does not rewrite them as 413", async () => {
+  const cases = [
+    [{ error: { code: "high_demand", message: "Upstream busy; request body is 0.4 MB" } }, 503, "agent_router_upstream_busy"],
+    [{ error: { code: "overloaded_error", message: "Request payload size exceeds the limit: 10485760 bytes." } }, 503, "agent_router_upstream_busy"],
+    [{ error: { status: 503, code: "request_too_large", message: "We are currently experiencing high demand." } }, 503, "agent_router_upstream_busy"],
+    [{ error: { code: "rate_limit_exceeded", message: "payload too large for this window" } }, 429, "agent_router_upstream_rate_limit"],
+    [{ error: { code: "server_error", message: "request entity too large 中文" } }, 500, "agent_router_upstream_error"],
+  ];
+  for (const [body, status, type] of cases) {
+    const result = await explainResponse(new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }));
+    assert.equal(result.status, status);
+    const text = await result.text();
+    assert.equal(HOST_BODY_CAP_WORDS.test(text), false, text);
+    const error = JSON.parse(text).error;
+    assert.equal(error.type, type);
+    const moved = decodeURIComponent(result.headers.get("x-agentrouter-upstream-error"));
+    assert.ok(moved.includes(body.error.message), moved);
+    if (body.error.code === "request_too_large") {
+      assert.equal(error.code, 503);
+      assert.ok(moved.startsWith("[request_too_large] "));
+    }
+  }
+  const plain = await explainResponse(new Response(JSON.stringify({ error: { code: "high_demand", message: "busy" } }), { headers: { "content-type": "application/json" } }));
+  assert.equal(plain.headers.has("x-agentrouter-upstream-error"), false);
+  assert.equal((await plain.json()).error.upstream, "busy");
+});
+
+test("moved upstream text is clipped and survives lone surrogates", async () => {
+  const message = "request body too large " + "\uD800" + "x".repeat(2000);
+  const result = await explainResponse(new Response(JSON.stringify({ error: { code: "high_demand", message } }), { headers: { "content-type": "application/json" } }));
+  assert.equal(result.status, 503);
+  const header = result.headers.get("x-agentrouter-upstream-error");
+  assert.ok(header.length < 1024);
+  assert.ok(decodeURIComponent(header).startsWith("request body too large"));
+});
+
 const enc = new TextEncoder();
 const sse = (body) => new Response(body, { headers: { 'content-type': 'text/event-stream' } });
 

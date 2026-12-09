@@ -342,6 +342,87 @@ test("send-codex-headers toggle, active textFilter isolation, and missing key gu
   assert.equal((await missingRes.json()).error.code, "agentrouter_missing_api_key");
 });
 
+test("prepareRequest sends Gemini schema integer strings as numbers and leaves data keywords alone", async () => {
+  const url = "https://agentrouter.org/v1beta/models/group/gemini-4-carbon:streamGenerateContent?alt=sse";
+  const source = {
+    contents: [{ role: "user", parts: [{ text: "\"maxItems\": \"12\" stays text" }] }],
+    tools: [{
+      functionDeclarations: [{
+        name: "update_steps",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            steps: { type: "ARRAY", maxItems: "12", minItems: "0", items: { type: "OBJECT", properties: { title: { type: "STRING", maxLength: "80" } } } },
+            maxItems: { type: "INTEGER", minimum: "1", maximum: "1.5e2", default: "7" },
+            mode: { anyOf: [{ type: "STRING", minLength: " 2 " }, { type: "STRING", enum: ["12"] }] },
+            loose: { type: "STRING", maxLength: "12px", example: { maxItems: "3" } },
+          },
+          required: ["steps"],
+        },
+      }],
+    }, {
+      function_declarations: [{ name: "pick", parameters_json_schema: { type: "array", max_items: "4", prefixItems: [{ type: "integer", multipleOf: "2" }] } }],
+    }],
+    generationConfig: { responseSchema: { type: "OBJECT", minProperties: "1", properties: { list: { type: "ARRAY", maxItems: "99999999999999999999" } } } },
+  };
+  const init = { method: "POST", headers: { "content-type": "application/json", "content-length": "1" }, body: JSON.stringify(source) };
+  const prepared = await prepareRequest(url, init, { portableResponses: false });
+  assert.notEqual(prepared, init);
+  assert.equal(new Headers(prepared.headers).has("content-length"), false);
+  const body = JSON.parse(prepared.body);
+  const props = body.tools[0].functionDeclarations[0].parameters.properties;
+  assert.equal(props.steps.maxItems, 12);
+  assert.equal(props.steps.minItems, 0);
+  assert.equal(props.steps.items.properties.title.maxLength, 80);
+  assert.deepEqual(props.maxItems, { type: "INTEGER", minimum: 1, maximum: 150, default: "7" });
+  assert.equal(props.mode.anyOf[0].minLength, 2);
+  assert.deepEqual(props.mode.anyOf[1].enum, ["12"]);
+  assert.deepEqual(props.loose, source.tools[0].functionDeclarations[0].parameters.properties.loose);
+  const pick = body.tools[1].function_declarations[0].parameters_json_schema;
+  assert.equal(pick.max_items, 4);
+  assert.equal(pick.prefixItems[0].multipleOf, 2);
+  assert.equal(body.generationConfig.responseSchema.minProperties, 1);
+  assert.equal(body.generationConfig.responseSchema.properties.list.maxItems, "99999999999999999999");
+  assert.deepEqual(body.contents, source.contents);
+
+  // Already numeric, or not POST, or not JSON: the init goes on as it came.
+  const numeric = { method: "POST", body: JSON.stringify({ tools: [{ functionDeclarations: [{ name: "a", parameters: { type: "ARRAY", maxItems: 12 } }] }] }) };
+  assert.equal(await prepareRequest(url, numeric), numeric);
+  const get = { method: "GET" };
+  assert.equal(await prepareRequest(url, get), get);
+  const form = { method: "POST", headers: { "content-type": "text/plain" }, body: init.body };
+  assert.equal(await prepareRequest(url, form), form);
+  const gzip = { method: "POST", headers: { "content-encoding": "gzip" }, body: init.body };
+  assert.equal(await prepareRequest(url, gzip), gzip);
+
+  // A Request body is read from a clone and replaced through init.
+  const request = new Request(url, { method: "POST", headers: { "content-type": "application/json" }, body: init.body });
+  const fromRequest = await prepareRequest(request, {});
+  assert.equal(JSON.parse(fromRequest.body).tools[0].functionDeclarations[0].parameters.properties.steps.maxItems, 12);
+  assert.equal(request.bodyUsed, false);
+});
+
+test("loader.fetch sends Carbon tool schemas with numeric maxItems", async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const bodies = [];
+  globalThis.fetch = async (_input, init) => {
+    bodies.push(init?.body);
+    return Response.json({ candidates: [{ content: { parts: [{ text: "ok" }] } }] });
+  };
+  const p = await plugin({ magpie: { option: () => true } });
+  const loader = await p.auth.loader(async () => ({ key: "sk-synthetic-model-key" }), {});
+  const payload = JSON.stringify({
+    contents: [{ role: "user", parts: [{ text: "hi" }] }],
+    tools: [{ functionDeclarations: [{ name: "update_steps", parameters: { type: "OBJECT", properties: { steps: { type: "ARRAY", maxItems: "12" } } } }] }],
+  });
+  const res = await loader.fetch("https://magpie.example/v1beta/models/group/gemini-4-carbon:streamGenerateContent?alt=sse", {
+    method: "POST", headers: { "content-type": "application/json" }, body: payload,
+  });
+  assert.equal(res.status, 200);
+  assert.equal(JSON.parse(bodies[0]).tools[0].functionDeclarations[0].parameters.properties.steps.maxItems, 12);
+});
+
 test("response.mjs passes through valid Gemini JSON/SSE and normalizes Gemini 429 error envelopes conservatively", async t => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
