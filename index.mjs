@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes, scrypt } from "node:crypto";
+import { promisify } from "node:util";
 import { explainResponse } from "./response.mjs";
 import { prepareRequest } from "./request.mjs";
 import { loadTextFilter } from "./content-filter.mjs";
@@ -1064,19 +1065,6 @@ function quotaRate(provider) {
   return Number.isFinite(rate) && rate > 0 ? rate : 500000;
 }
 
-function usageCacheKey(provider, auth) {
-  const parts = [
-    siteBase(provider, auth),
-    String(quotaRate(provider)),
-    userId(auth),
-    userToken(auth),
-    parseCookies(cookieText(auth)),
-    String(meta(auth, "username") ?? "").trim(),
-    String(meta(auth, "password") ?? ""),
-  ];
-  return createHash("sha256").update(parts.join("\0")).digest("hex");
-}
-
 function cloneUsageResult(result) {
   if (!result || typeof result !== "object") return result;
   return {
@@ -1085,6 +1073,8 @@ function cloneUsageResult(result) {
   };
 }
 
+const deriveUsageKey = promisify(scrypt);
+
 function createUsageCache({
   now = () => Date.now(),
   balanceTtlMs = USAGE_BALANCE_CACHE_MS,
@@ -1092,6 +1082,8 @@ function createUsageCache({
   maxEntries = USAGE_CACHE_MAX_ENTRIES,
 } = {}) {
   const entries = new Map();
+  // Keep credential fingerprints local to the lifetime of this cache.
+  const secret = randomBytes(32);
   const limit = Number.isFinite(maxEntries) && maxEntries >= 1 ? Math.floor(maxEntries) : USAGE_CACHE_MAX_ENTRIES;
   const setEntry = (key, value) => {
     if (!entries.has(key) && entries.size >= limit) {
@@ -1101,6 +1093,22 @@ function createUsageCache({
     entries.set(key, value);
   };
   return {
+    async keyFor(provider, auth) {
+      const parts = [
+        siteBase(provider, auth),
+        quotaRate(provider),
+        userId(auth),
+        userToken(auth),
+        parseCookies(cookieText(auth)),
+        String(meta(auth, "username") ?? "").trim(),
+      ];
+      const context = createHmac("sha256", secret).update(JSON.stringify(parts)).digest();
+      const password = String(meta(auth, "password") ?? "");
+      if (!password) return context.toString("hex");
+      // Only legacy password accounts need a slow, per-account derivation.
+      const key = await deriveUsageKey(password, context, 32, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 });
+      return key.toString("hex");
+    },
     get(key) {
       if (!key) return null;
       const entry = entries.get(key);
@@ -1150,7 +1158,8 @@ async function usageOf(getAuth, provider, options = {}) {
   if (!auth) return { windows: [] };
   const routeOpts = options?.routeOpts;
   const usageCache = options?.usageCache;
-  const cacheKey = usageCache ? usageCacheKey(provider, auth) : "";
+  const cacheKey = await usageCache?.keyFor(provider, auth);
+  if (outerSignal?.aborted) return { error: "AgentRouter：余额查询已取消", windows: [] };
   const cached = cacheKey ? usageCache.get(cacheKey) : null;
   if (cached?.kind === "ok") {
     return cloneUsageResult(cached.usage);
@@ -1839,7 +1848,6 @@ export const _internal = {
   siteBase,
   userHeaders,
   createUsageCache,
-  usageCacheKey,
   usageOf,
   masked,
   isURLish,
