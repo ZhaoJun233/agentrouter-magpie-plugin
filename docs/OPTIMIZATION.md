@@ -1,6 +1,8 @@
 # 0.2.0 优化与兼容边界
 
-0.2.0 简化 Magpie 账号导入。下面的登录章节记录了新版交互和旧账号兼容规则。旧版本的验证结果仅适用于对应版本。
+0.2.0 已发布到 npm 和 GitHub。首次使用请查看[账号导入向导](../README.md#账号导入向导与文件预检)。已有账号升级时保留原记录，无需重新添加。
+
+[登录与凭据边界](#3a-020-登录与凭据边界) · [升级与回退](#11-升级与回退) · [版本验证记录](#12-维护者的原生验证)
 
 [使用说明](<../README.md>) · [版本记录](<../CHANGELOG.md>) · [MIT 许可](<../LICENSE>)
 
@@ -296,11 +298,14 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
 
 ## 11. 升级与回退
 
+[GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.0) 提供与 npm 一致的 `opencode-agentrouter-auth-0.2.0.tgz` 和 `SHA256SUMS`。离线升级时请下载这两个附件，在下载目录运行 `sha256sum -c SHA256SUMS`，或用 PowerShell 的 `Get-FileHash .\opencode-agentrouter-auth-0.2.0.tgz -Algorithm SHA256` 与校验文件比对。校验值只适用于该 `.tgz` 附件。
+
 1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.2.0 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
 2. 在受保护的位置备份当前插件版本、私有词表及宿主管理的配置；不要将凭据备份加入公开仓库。
-3. 使用已核验的完整本地包或完整插件目录升级，不能只覆盖入口文件。[body-inspection.mjs](<../body-inspection.mjs>) 与 0.1.10 新增的 [session-repair.mjs](<../session-repair.mjs>) 是运行时必需模块；0.1.13 起必需 [model-guard.mjs](<../model-guard.mjs>) 及 `ui/` 面板文件，0.1.14 起还必需 [model-notice.mjs](<../model-notice.mjs>)，0.1.17 起还必需 [headers.mjs](<../headers.mjs>) 及 `ui/request-headers.{html,js,css}`，漏带会导致加载或面板失败。
+3. 使用已核验的完整本地包或完整插件目录升级，不能只覆盖入口文件。0.2.0 增加 `import-accounts.mjs`、`ui/import-guide.{html,js,css}`、`ui/import-format.js` 和 `ui/package.json`。[body-inspection.mjs](<../body-inspection.mjs>) 与 0.1.10 新增的 [session-repair.mjs](<../session-repair.mjs>) 是运行时必需模块；0.1.13 起必需 [model-guard.mjs](<../model-guard.mjs>) 及 `ui/` 面板文件，0.1.14 起还必需 [model-notice.mjs](<../model-notice.mjs>)，0.1.17 起还必需 [headers.mjs](<../headers.mjs>) 及 `ui/request-headers.{html,js,css}`，漏带会导致加载或面板失败。
 4. 无需迁移认证字段或环境变量；升级前后核对旧 key、site 和其他设置不变，不必重新登录。新增有损开关默认关闭，旧开关值不改写。重新加载插件，让运行中的 loader 使用新源码与规则快照。先确认独立开关组合符合自己的使用意图。
 5. 如只需停用正文变换，可关闭三个正文选项；这不会停用响应诊断。需要完整回退时，恢复此前验证过的完整版本并重新加载，不混用新旧模块。
+   回退到 0.1.19 会失去账号导入向导、文件预检、API Key 检查后保存和系统访问令牌按需补选。请按第 6 步核对国内站账号。
    回退到 0.1.18 会失去 Gemini Native Schema 数值约束归一化（[request.mjs](<../request.mjs>)）与瞬态错误正文防误判 413 `request_too_large` 隔离（[response.mjs](<../response.mjs>)）。
    回退到 0.1.17 会失去余额 5 分钟成功缓存与 10 分钟 WAF 退避冷却、WAF 拦截下的 Magpie 历史余额保留（`asks again` / `signIn: "kept"`）与恢复指引，以及 `/api/user/*` 去 Codex 请求头隔离（[Issue #27](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/27)）。
    回退到 0.1.16 会失去 Antigravity（`agy`）及多客户端请求头预设（[headers.mjs](<../headers.mjs>)）、Gemini 专用头隔离与「自定义请求头」面板（`ui/request-headers.{html,js,css}`）。

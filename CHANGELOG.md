@@ -2,9 +2,11 @@
 
 [使用说明](<README.md>) · [优化设计与兼容边界](<docs/OPTIMIZATION.md>)
 
-本页记录源码行为，当前版本为 **0.2.0**。npm 发布、网关升级和实际模型可用性需要分别核实。
+当前版本为 **0.2.0**。安装后请在 Magpie 中核对实际加载的版本，并单独测试模型调用。
 
 ## 0.2.0 — 2026-12-13
+
+[opencode-agentrouter-auth@0.2.0](https://www.npmjs.com/package/opencode-agentrouter-auth/v/0.2.0) · [GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.0) · [升级与回退](docs/OPTIMIZATION.md#11-升级与回退)
 
 - `import-accounts.mjs` 和面板共享 TXT、CSV 本地预检。宿主无法保证只新增账号，批量写入已停用。旧脚本指定 `--apply` 且预检通过时返回退出码 3，不调用宿主。
 - 登录前提示重复导入风险。GitHub 登录拒绝已关闭的站点配置和不合规的用户 ID。系统令牌方式遇到已启用的掩码记录时要求显式选择。

@@ -1,4 +1,6 @@
-# AgentRouter 插件（magpie）
+# AgentRouter 插件（Magpie / OpenCode）
+
+**v0.2.0 已发布** · [opencode-agentrouter-auth@0.2.0](https://www.npmjs.com/package/opencode-agentrouter-auth/v/0.2.0) · [GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.0) · [账号导入向导](#账号导入向导与文件预检) · [升级与回退](docs/OPTIMIZATION.md#11-升级与回退)
 
 给 magpie 接入 AgentRouter [国际站](https://agentrouter.org/)或[国内站](https://ps.air-outer.com/)：支持 API Key、GitHub 与系统访问令牌登录，提供模型调用、余额与用量查询、每日签到、**可自定义请求头**，以及可独立开关的实际模型校验、文字替换、历史内联和 Codex 会话资源清理。
 
@@ -20,7 +22,7 @@
 [已知问题与排查](#已知问题与排查) ·
 [开发与仓库文件](#开发与仓库文件)
 
-> 仓库源码更新不等于 npm 发布或你的网关已升级。请按升级指南自行验证；不要把真实 Cookie、访问令牌、私有词表或抓包提交到仓库。
+> **已有账号请保留原记录。** 升级后无需重新登录。重复添加同一把 Key 可能覆盖原有站点、请求头和授权信息。请勿把密钥、Cookie 或回调地址发到公开渠道。
 
 ---
 
@@ -28,36 +30,19 @@
 
 ### 0.2.0 账号导入简化
 
-已有模型 API Key 时，选站点后只需粘贴一次。使用系统访问令牌时，Magpie 会先检查已有模型 Key。只有一把可用时自动选中，多把或列表不完整时再填写数字 ID，无需重新输入系统访问令牌。
+在 Magpie 的 **AgentRouter 提供商编辑页 → 账号导入向导** 选择手头已有的资料。向导会推荐登录方式，再回到「添加账号」完成保存。
 
-### 0.1.19：Gemini Schema 数值归一化与瞬态错误防误判 413
+- **有模型 API Key**，选站点、粘贴一次即可保存。想先确认站点能返回模型列表，可选「API Key 检查后保存」。保存后仍需[测试模型调用](#3-测试与验证)。
+- **有系统访问令牌**，填写用户 ID 后，列表完整且只有一把可用 Key 时会自动选中。需要补选时，在同一次登录的 `Code` 栏填写数字 Key ID。已绑定 GitHub 的用户也可以通过浏览器授权，再粘贴完整回调地址。
+- **有多条 Key**，在向导里展开「批量文件预检」，或使用[本地 CLI](#本地-cli-批量预检)。TXT 和 CSV 预检会标出格式问题、文件内重复和跨站冲突。确认结果后请逐个添加新账号，预检不会写入宿主。
 
-- **Gemini Native Schema 数值约束归一化**：在 [request.mjs](<request.mjs>) 新增 `normalizeGeminiSchemas()`，对 `POST .../models/*:generateContent` 与 `:streamGenerateContent` 的工具声明和 `responseSchema` 中的 proto3 字符串数字约束（如 `maxItems: "12"`、`minLength`、`minimum` 等及其 snake_case 变体）转为 JSON 数字，修复 Antigravity（`agy`）等客户端调用 `gemini-4-carbon` 时触发 HTTP 400 `value at properties.steps.maxItems must be a number`；跳过 `default` / `enum` / `example` / `const` 等数据关键字，无变化请求快速短路透传。
-- **瞬态错误正文隔离，防止被 Magpie 误转为 413**：在 [response.mjs](<response.mjs>) 中，当 429/500/502/503/504 瞬态错误的上游原文或 `code` 命中 Magpie 字节上限关键词（`BODY_CAP_WORDS`）时，将截断（256 字符）并 URL 编码的上游原文移至响应头 `x-agentrouter-upstream-error`，避免上游繁忙被宿主误改写为 413 `request_too_large` 并诱发 Codex 上下文压缩循环。
-
-### 0.1.18：余额查询缓存、WAF 退避冷却、历史余额保留与恢复指引
-
-- **5 分钟余额缓存与 10 分钟 WAF 退避冷却**：为每个插件实例增加基于凭据 SHA-256 摘要的有界缓存 `createUsageCache`（上限 128 条，[Issue #27](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/27)），成功读数缓存 5 分钟，触发 `/api/user/self` 阿里云滑块后进入 10 分钟冷却并直接走 `spendOf()` 回报实时累计消耗；更新账号 `cookie`、`accessToken`、`userId` 或切换站点立即失效冷却并重探，凭据失效（`expired`）时清除缓存且不进冷却。
-- **保留 Magpie 历史余额与明确恢复指引**：WAF 拦截报错显式返回 `signIn: "kept"` 并附带 `WAF challenge, asks again after cooldown`（兼容 Magpie `keepLast` 的 `passing` 规则），保留上次成功余额与 `asOf` 时间戳同时在状态展示最新累计消耗；移除过时的站点密码提示，明确「不影响模型调用，可在站点控制台查看实时余额或更新浏览器 `cookie` 临时恢复」。
-- **站内接口请求头与模型网关解耦**：`userHeaders()` 与 `signIn()` 改用中性站点头（`Accept: application/json`、`User-Agent: Mozilla/5.0`），不再向 `/api/user/*`、`/api/log/*` 发送模型网关的 `codex_cli_rs` 与 `originator`，模型调用链路不变。
-
-### 0.1.17：Antigravity（agy）请求头预设、Gemini 专用覆盖与自定义请求头面板
-
-- **Antigravity（`agy`）与多客户端预设及 Gemini 专用隔离**：新增 [headers.mjs](<headers.mjs>)（[Issue #26](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/26)），默认保持 `headerPreset: "codex"` 与 `geminiHeaderPreset: "inherit"`，支持 `codex`、`agy`、`agy-hub`、`agy-sdk`、`claude-code`、`opencode`、`none` 预设、`geminiHeaderPreset`（仅作用于 Gemini `/v1beta` 请求）、多行/对象 `customHeaders` 与 `geminiCustomHeaders`，以及 `userAgent` / `geminiUserAgent` 简写；非 Codex 预设或自定义 UA 自动抑制默认 `originator: codex_cli_rs`，并拦截 `Authorization`、`Cookie`、`New-Api-User`、`X-Api-Key`、`X-Goog-Api-Key`、`Host` 等保留头。
-- **「自定义请求头」提供商编辑页面板**：新增 [ui/request-headers.html](<ui/request-headers.html>)（及同目录 `request-headers.{js,css}`），可在 Magpie 的 AgentRouter 编辑页直接切换全局/Gemini 预设、快捷填充模板、实时预览、校验保存并保留其余插件选项，支持一键恢复默认。
-- **401 诊断引导与选项示例**：`modelsOf` 与 [response.mjs](<response.mjs>) 的 401 客户端拒接提示同步指向「自定义请求头」面板（保留 `send-codex-headers` 与 `X-Magpie-Sign-In: kept`）；无面板宿主可用以下插件 JSON 选项（或简写 `{ "userAgent": "agy" }`）：
-
-```json
-{ "headerPreset": "codex", "geminiHeaderPreset": "agy", "customHeaders": "", "geminiCustomHeaders": "" }
-```
-
-> 更早版本（0.1.16 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.2.0**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
+[查看完整版本记录与历史更新](CHANGELOG.md)
 
 ---
 
 ## 快速上手
 
-按以下步骤完成插件安装、账号配置与客户端接入；上游账号、网络与宿主版本仍需分别验证：
+首次安装按下面的步骤操作。已有安装请先阅读[升级与回退](docs/OPTIMIZATION.md#11-升级与回退)，沿用原安装方式，避免重复注册。
 
 ### 1. 安装插件
 
@@ -131,7 +116,7 @@ docker exec -it magpie magpie plugin login agentrouter
 
 #### 本地 CLI 批量预检
 
-**批量写入已停用。** Magpie 0.1.3906 在新旧记录都没有账号标识且 Key 相同时，可能整条替换旧记录，导致原先的站点、请求头或授权信息丢失。四种手动登录方式都可能受影响。请勿通过重复导入来补充授权。
+**批量写入已停用。** 已在 Magpie 0.1.3906 和 0.1.5872 确认，重复添加同一把 Key 可能整条替换旧记录，导致原先的站点、请求头或授权信息丢失。四种手动登录方式都可能受影响。请勿通过重复导入来补充授权。
 
 在插件目录用 Node.js 运行 [import-accounts.mjs](<import-accounts.mjs>)。请只使用自己的模型 API Key，将输入文件保存在仓库外、仅自己可读的位置。
 
@@ -177,7 +162,7 @@ CLI 只读指定文件，不访问宿主。退出码 `0` 表示预检通过，`1
 2. 选择「系统访问令牌导入（需用户 ID）」和站点，粘贴系统访问令牌。
 3. 填写**用户 ID**：站点用户接口必须同时带用户 ID（否则返回 401），即站点「令牌」页请求头 `New-Api-User` 的纯数字值。
 4. 仅在列表完整且只有一把可用 Key 时自动选中。若有多把、存在已启用的掩码记录或分页不完整，在站点「令牌」页核对名称，将 **ID 列的数字**填入 Magpie 的 `Code` 栏。不要在这里粘贴密钥或系统访问令牌。
-5. 插件只读取，不创建、轮换或修改任何 Key，也不请求 OAuth 接口。筛选与恢复规则与 GitHub 方案相同。
+5. 插件只读取，不创建、轮换或修改任何 Key，也不请求 OAuth 接口。GitHub 方式要求唯一可用的 Key，系统访问令牌方式允许按上一步的提示补选。
 
 > **为什么没有 LinuxDo 方案？** 0.1.7 曾提供 LinuxDo 授权登录，但真实验证证明其授权会回落到站点注册路由 `/oauth/linuxdo`，站点前端会立即自兑换 `/api/oauth/linuxdo` 并跳转，地址栏不再保留可用的 `code`/`state`。该入口已在 0.1.8 整体移除；LinuxDo 账号请在浏览器登录站点后，改用「系统访问令牌」方式。
 
@@ -607,7 +592,8 @@ npm run test:headers        # 需要 Python 3；仅测试 set-ar-headers.sh 的 
 - `content-filter.mjs` / `content-filter.example.json` — 发送前本地词表字面量替换与占位示例
 - `session-repair.mjs` — 默认关闭的发送前有损会话资源清理
 - `github-cookie.mjs` / `local-checkin.mjs` / `windows-acl.mjs` — GitHub Cookie 解析、独立本地签到工具与 Windows 文件权限收紧
-- `ui/` — Magpie 提供商编辑页面板资源（`request-headers.{html,js,css}`、`model-guard.{html,js,css}`）
+- `import-accounts.mjs`、`ui/import-format.js`、`ui/package.json` — 本地预检命令、面板共用的文件解析逻辑及模块配置
+- `ui/` — 账号导入向导、自定义请求头、实际模型校验三个面板的 HTML、JS 和 CSS 文件
 - `package.json`、`README.md`、`CHANGELOG.md`、`LOCAL-CHECKIN.md`、`docs/OPTIMIZATION.md`、`LICENSE`
 
 **维护脚本与回归测试（仓库内，不随 npm 包发布）：**
