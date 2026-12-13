@@ -4,15 +4,20 @@ import plugin from "./index.mjs";
 
 test("onboarding keeps native API Key input and asks for site plus system token", async () => {
   const p = await plugin({ magpie: {} });
-  assert.deepEqual(p.auth.methods.map(m => m.type), ["api", "oauth", "oauth"]);
-  assert.deepEqual(p.auth.methods[0].prompts.map(p => p.key), ["site"]);
+  assert.deepEqual(p.auth.methods.map(m => m.type), ["api", "oauth", "oauth", "api"]);
+  assert.deepEqual(p.auth.methods[0].prompts.map(p => p.key), ["modelSite"]);
   assert.deepEqual(p.auth.methods[1].prompts.map(p => p.key), ["site", "accessToken"]);
-  assert.deepEqual(p.auth.methods[2].prompts.map(p => p.key), ["site", "accessToken", "userId", "modelKeyId"]);
+  assert.deepEqual(p.auth.methods[2].prompts.map(p => p.key), ["site", "accessToken", "userId"]);
   for (const oauth of p.auth.methods.filter(m => m.type === "oauth")) {
     assert.equal(oauth.prompts[1].type, "password");
   }
-  assert.equal(p.auth.methods[1].label, "GitHub（需系统访问令牌）");
-  assert.equal(p.auth.methods[2].label, "系统访问令牌（读取已有 Key）");
+  assert.match(p.auth.methods[0].label, /API Key.*推荐/);
+  assert.match(p.auth.methods[1].label, /GitHub.*系统访问令牌/);
+  assert.match(p.auth.methods[2].label, /系统访问令牌.*用户 ID/);
+  assert.match(p.auth.methods[3].label, /API Key.*检查后保存/);
+  assert.deepEqual(p.auth.methods[3].prompts.map(q => [q.key, q.type]), [["modelSite", "select"], ["modelKey", "password"]]);
+  assert.equal(typeof p.auth.methods[3].authorize, "function");
+  assert.deepEqual((await plugin()).auth.methods.map(m => m.type), ["api", "oauth", "oauth"]);
 });
 
 test("missing model Key fails locally without forwarding SDK placeholder or management credentials", async t => {

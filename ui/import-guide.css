@@ -1,0 +1,7 @@
+section p { margin: 8px 0 0; }
+details { margin-top: 12px; border-top: 1px solid var(--magpie-line, ButtonBorder); }
+summary { padding-top: 10px; font-weight: 600; cursor: pointer; }
+details label { margin-top: 10px; }
+#rows { max-height: 180px; overflow: auto; padding: 0; margin: 6px 0 0; list-style: none; }
+#rows li { padding: 4px 0; border-top: 1px solid var(--magpie-line, ButtonBorder); }
+#rows [data-error="true"] { color: var(--magpie-red, #c23232); }

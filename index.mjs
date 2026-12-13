@@ -155,24 +155,41 @@ const SITE_API_HEADERS = Object.freeze({ Accept: "application/json", "User-Agent
 
 const siteOf = (id) => SITES[id] ?? SITES.org;
 
-// Two of the three sign-in methods ask these first, so they are named once.
+// Both OAuth sign-in methods ask these first, so they are named once.
 // The host reads them the way the plugin's own prompts gave them: the site
 // pick first, then the system access token that is not a model Key.
 const SITE_PROMPT = {
   type: "select",
   key: "site",
-  message: "选择站点（国际站 / 国内站）",
+  message: "选择账号所在的站点（重复登录同一 Key 可能覆盖已有设置）",
   options: [
     { value: "org", label: "国际站 agentrouter.org" },
     { value: "air", label: "国内站 ps.air-outer.com" },
   ],
 };
 
+const MODEL_SITE_PROMPT = { ...SITE_PROMPT, key: "modelSite" };
+const MODEL_KEY_PROMPT = {
+  type: "password",
+  key: "modelKey",
+  message: "模型 API Key（读取模型列表成功后自动保存）",
+  placeholder: "粘贴站点「令牌」页的完整模型 API Key",
+  validate(value) {
+    if (!usableModelKey(value) || /[^\x21-\x7e]/.test(value.trim())) {
+      return "请粘贴一条完整的模型 API Key，去掉 Bearer 前缀、空格和掩码。";
+    }
+  },
+};
+
 const ACCESS_TOKEN_PROMPT = {
   type: "password",
   key: "accessToken",
-  message: "系统访问令牌（AgentRouter 个人设置 → 访问令牌；不是模型 API Key）",
-  validate: value => String(value ?? "").trim() ? undefined : "请输入系统访问令牌；如已有模型 Key，请改用 API Key 入口",
+  message: "系统访问令牌（个人设置 → 访问令牌，不是模型 API Key）",
+  validate: value => {
+    const token = String(value ?? "").trim();
+    if (!token) return "请输入系统访问令牌。已有模型 Key 可选「API Key 快捷接入」。";
+    if (/[\s\x00-\x1f\x7f]/.test(token)) return "请只粘贴一条系统访问令牌，去掉请求头前缀和换行。";
+  },
 };
 
 function withTimeout(ms) {
@@ -236,6 +253,9 @@ function apiBase(provider, auth) {
   if (isURLish(said)) return `${said.replace(/\/+$/, "")}/v1`;
   const base = String(meta(auth, "apiBase") ?? "").trim();
   if (base) return base.replace(/\/+$/, "");
+  // The native key form saves select answers verbatim. Legacy site alone
+  // controls check-in only, so new native sign-ins use a separate field.
+  if (meta(auth, "modelSite") === "air") return `${SITES.air.api}/v1`;
   return `${ENDPOINT}/v1`;
 }
 
@@ -414,7 +434,7 @@ function parseCookies(text) {
 
 // siteName is the site the account signed in to.
 function siteName(auth) {
-  return String(meta(auth, "site") ?? "org");
+  return String(meta(auth, "modelSite") ?? meta(auth, "site") ?? "org");
 }
 
 // siteApiHeaders keeps site web calls (/api/user/*, /api/log/*) decoupled
@@ -504,9 +524,8 @@ async function jsonOrText(res, { maxBytes = 128 * 1024 } = {}) {
 //
 // A path *under* that one is not a route, so the app shows its "page not
 // found" screen and leaves the code alone, which is what this needs. GitHub
-// matches a callback against a subdirectory of the registered URL, and the
-// site's own token exchange does not send redirect_uri at all, so the URL
-// used here only has to survive the authorize step.
+// must allow this exact callback or have wildcard matching enabled for the
+// registered parent. Only the owner of the site's OAuth app can configure it.
 //
 // No other provider gets the same treatment: every other site the vendor
 // runs signs in inside its own app, which spends the code on the callback
@@ -574,7 +593,9 @@ async function siteAuthConfig(base) {
     });
     const { json } = await jsonOrText(res);
     const id = typeof json?.data?.github_client_id === "string" ? json.data.github_client_id.trim() : "";
-    if (!res.ok || !id) return { ok: false, why: "站点没有开启 GitHub 登录" };
+    if (!res.ok || json?.success === false || json?.data?.github_oauth === false || !id) {
+      return { ok: false, why: "站点没有开启 GitHub 登录" };
+    }
     const reported = json.data.server_address;
     if (reported != null && typeof reported !== "string") return { ok: false, why: "站点回调地址无效" };
     const url = new URL(String(reported ?? "").trim() || base);
@@ -629,10 +650,11 @@ async function redeemGithub(base, code, state, inputs) {
   const session = sessionOf(res);
   const { json } = await jsonOrText(res);
   const d = json?.data;
-  if (!res.ok || json?.success !== true || !d?.id) {
+  const id = positiveId(d?.id);
+  if (!res.ok || json?.success !== true || !id) {
     return { type: "failed", error: "GitHub 授权兑换未完成，授权码可能已使用或过期；请重新授权或改用 API Key 接入。" };
   }
-  const found = await keyOf(base, token, String(d.id));
+  const found = await keyOf(base, token, id);
   if (found.kind !== "found") {
     return { type: "failed", error: keyProblem(found.kind) + "。请改用 API Key 接入，或确认后主动重试。" };
   }
@@ -643,7 +665,7 @@ async function redeemGithub(base, code, state, inputs) {
       site: base === SITES.air.site ? "air" : "org",
       ...(base === SITES.air.site ? { apiBase: `${SITES.air.api}/v1` } : {}),
       accessToken: token,
-      userId: String(d.id),
+      userId: id,
       ...(session ? { cookie: "session=" + session } : {}),
     },
   };
@@ -664,6 +686,11 @@ function keyProblem(kind) {
   return messages[kind] ?? "无法读取模型 Key";
 }
 
+function positiveId(value) {
+  if (Number.isSafeInteger(value) && value > 0) return String(value);
+  return typeof value === "string" && /^[1-9][0-9]*$/.test(value) ? value : "";
+}
+
 function modelKeyIdProblem(value) {
   const id = String(value ?? "").trim();
   return !id || /^[1-9][0-9]*$/.test(id) ? undefined : keyProblem("invalidId");
@@ -675,12 +702,14 @@ function usableModelKey(value) {
   return key !== "" && !["agentrouter", "your_api_key"].includes(key.toLowerCase()) && !/[*…<>]|\.\.\.|\s/.test(key);
 }
 
-function enabledModelKey(item) {
-  if (item?.status !== 1 || !usableModelKey(item.key)) return null;
+function activeKey(item) {
+  if (item?.status !== 1) return false;
   const expiry = item.expired_time;
-  const now = Date.now() / 1000;
-  if (expiry != null && (typeof expiry !== "number" || !Number.isFinite(expiry) || (expiry !== -1 && expiry <= now))) return null;
-  return item.key.trim();
+  return expiry == null || expiry === -1 || (Number.isFinite(expiry) && expiry > Date.now() / 1000);
+}
+
+function enabledModelKey(item) {
+  return activeKey(item) && usableModelKey(item.key) ? item.key.trim() : null;
 }
 
 function selectModelKey(json, pageSize) {
@@ -691,12 +720,21 @@ function selectModelKey(json, pageSize) {
   if (total != null && (!Number.isSafeInteger(total) || total < items.length)) return { kind: "unsupported" };
   if (total != null ? total > items.length : items.length >= pageSize) return { kind: "incomplete" };
   const keys = new Set();
+  const ids = new Set();
+  let maskedListing = false;
   for (const item of items) {
     const key = enabledModelKey(item);
-    if (key) keys.add(key);
+    if (!key) {
+      if (activeKey(item) && typeof item.key === "string" && /[*…]|\.\.\./.test(item.key)) maskedListing = true;
+      continue;
+    }
+    keys.add(key);
+    const id = positiveId(item.id);
+    if (id && id.length <= 19) ids.add(id);
   }
+  if (maskedListing) return { kind: "incomplete" };
   if (keys.size === 0) return { kind: "missing" };
-  if (keys.size !== 1) return { kind: "ambiguous" };
+  if (keys.size !== 1) return { kind: "ambiguous", ids: [...ids] };
   return { kind: "found", key: keys.values().next().value };
 }
 
@@ -741,6 +779,7 @@ async function storedKeyOf(base, token, id, keyId) {
     // a named id that answers one simply is not this account's key.
     if (json?.success === false) return requested ? { kind: "missing" } : { kind: "rejected" };
     if (requested) {
+      if (json?.data?.id != null && positiveId(json.data.id) !== requested) return { kind: "missing" };
       const key = enabledModelKey(json?.data);
       return key ? { kind: "found", key } : { kind: "missing" };
     }
@@ -748,6 +787,75 @@ async function storedKeyOf(base, token, id, keyId) {
   } catch {
     return { kind: "network" };
   }
+}
+
+function keyReadFailure(kind) {
+  const advice = {
+    ambiguous: "请指定模型 Key ID。",
+    incomplete: "请在「令牌」页查看目标模型 Key ID。",
+    missing: "请在「令牌」页确认该 Key 已启用且未过期。",
+    rejected: "请核对站点、用户 ID 和系统访问令牌。",
+    blocked: "请在浏览器中完成站点验证后重试。",
+    upstream: "请稍后重试。",
+    network: "请检查网络后重试。",
+  };
+  return { type: "failed", error: `${keyProblem(kind)}。${advice[kind] ?? ""}也可改用 API Key 快捷接入。` };
+}
+
+async function systemTokenFlow(inputs, interactive) {
+  const token = String(inputs?.accessToken ?? "").trim();
+  const userId = String(inputs?.userId ?? "").trim();
+  const keyId = String(inputs?.modelKeyId ?? "").trim();
+  const error = ACCESS_TOKEN_PROMPT.validate(token) || userIdProblem(userId) || modelKeyIdProblem(keyId);
+  if (error) return { type: "failed", error };
+  const selected = siteOf(inputs?.site);
+  const site = selected === SITES.air ? "air" : "org";
+  const read = id => storedKeyOf(selected.site, token, userId, id);
+  const finish = found => found.kind === "found" ? {
+    type: "success",
+    key: found.key,
+    metadata: {
+      site,
+      ...(site === "air" ? { apiBase: `${SITES.air.api}/v1` } : {}),
+      accessToken: token,
+      userId,
+    },
+  } : keyReadFailure(found.kind);
+  const url = `${selected.site}/console/token`;
+  // Keep reads inside the host's proxied sign-in, never in prompt discovery.
+  if (!interactive || keyId) {
+    return {
+      url: interactive ? "" : url, method: "auto",
+      instructions: "正在读取已有模型 Key，无需浏览器授权。",
+      callback: async () => finish(await read(keyId)),
+    };
+  }
+  const found = await read("");
+  if (found.kind === "found") {
+    return {
+      url: "", method: "auto", instructions: "找到一把可用模型 Key，保存后可测试连接。",
+      callback: async () => finish(found),
+    };
+  }
+  if (found.kind !== "ambiguous" && found.kind !== "incomplete") return keyReadFailure(found.kind);
+  const choices = found.ids?.slice(0, 10).join("、");
+  return {
+    url, method: "code",
+    instructions: [
+      keyProblem(found.kind) + "。",
+      choices ? `可用 ID${found.ids.length > 10 ? "（前 10 个）" : ""}为 ${choices}。` : "",
+      "请在「令牌」页确认名称，在 Code 栏输入目标模型 Key ID（数字）。请勿粘贴密钥。",
+    ].join(""),
+    callback: async value => {
+      const id = String(value ?? "").trim();
+      if (!id || modelKeyIdProblem(id)) return { type: "failed", error: "请输入「令牌」页 ID 列的模型 Key ID（正整数）。" };
+      return finish(await read(id));
+    },
+  };
+}
+
+function userIdProblem(value) {
+  if (!/^[1-9][0-9]*$/.test(String(value ?? "").trim())) return "请填写数字用户 ID，见站点「令牌」页请求头 New-Api-User。";
 }
 
 // signIn is one POST to the site's login route, and it handles both the day's
@@ -839,7 +947,7 @@ async function balance(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT,
     if (viaLogin.session && !signal?.aborted) {
       const sessionAuth = {
         metadata: {
-          site: meta(auth, "site"),
+          site: siteName(auth),
           siteURL: meta(auth, "siteURL"),
           headers: meta(auth, "headers"),
           cookie: `session=${viaLogin.session}`,
@@ -1311,6 +1419,48 @@ function fellBackModels(why) {
   return models;
 }
 
+// Sign-in needs the live result before catalog discovery adds its fallback.
+async function liveModelList(provider, auth, routeOpts, signal) {
+  const v1Base = apiBase(provider, auth);
+  const res = await fetch(`${v1Base}/models`, {
+    redirect: "error",
+    headers: applyHeaders(new Headers(), { ...headersOf(provider, auth, routeOpts), Authorization: `Bearer ${apiKey(auth)}` }),
+    signal,
+  });
+  const { json, text } = await jsonOrText(res, { maxBytes: 1024 * 1024 });
+  if (!res.ok) {
+    if (res.status === 401 && /unauthorized\s+client\s+detected/i.test(String(text))) {
+      return { error: "客户端标识被拒（请开启 send-codex-headers，或在「自定义请求头」面板调整预设 / User-Agent）" };
+    }
+    return { error: `HTTP ${res.status}`, status: res.status };
+  }
+  if (!Array.isArray(json?.data) || json.error || json.success === false) return { error: "模型列表格式无效" };
+  return { v1Base, data: json.data };
+}
+
+async function checkedKeySignIn(inputs, routeOpts, signal) {
+  const modelSite = inputs?.modelSite;
+  const fail = reason => ({ type: "failed", error: `未保存账号。${reason}` });
+  if (!MODEL_SITE_PROMPT.options.some(o => o.value === modelSite)) return fail("请重新选择账号所在站点。");
+  const problem = MODEL_KEY_PROMPT.validate(inputs?.modelKey);
+  if (problem) return fail(problem);
+  const auth = { type: "api", key: inputs.modelKey.trim(), metadata: { modelSite } };
+  const check = composeSignal(10_000, signal);
+  try {
+    check.throwIfAborted();
+    const { data, error, status } = await liveModelList(undefined, auth, routeOpts, check);
+    check.throwIfAborted();
+    if (status === 401 || status === 403) return fail(`${error}，请核对站点、模型 API Key 和访问权限。`);
+    if (status === 429) return fail("站点限流，请稍后重试。");
+    if (error) return fail(`无法读取模型列表（${error}）。`);
+    if (!data.some(m => typeof m?.id === "string" && m.id.trim())) return fail("未找到可用模型，请检查 Key 的模型权限。");
+    return { type: "success", key: auth.key, metadata: auth.metadata };
+  } catch {
+    if (signal?.aborted) return fail("已取消检查。");
+    return fail(check.aborted ? "检查超时，请稍后重试。" : "无法读取模型列表，请检查网络和站点后重试。");
+  }
+}
+
 // modelsOf asks the vendor for the models this account has. It is the same
 // list every agent sees, and the vendor keeps it current.
 async function modelsOf(provider, { auth, signal, routeOpts } = {}) {
@@ -1318,29 +1468,14 @@ async function modelsOf(provider, { auth, signal, routeOpts } = {}) {
   // still carry models a cached models.dev catalog gave it, and handing those
   // back would advertise models the site no longer serves.
   if (!auth) return fellBackModels("尚未登录 AgentRouter");
-  const key = apiKey(auth);
-  if (!key) return fellBackModels("缺少模型 API Key");
+  if (!apiKey(auth)) return fellBackModels("缺少模型 API Key");
   if (signal?.aborted) return fellBackModels("模型列表请求已取消");
   try {
-    const v1Base = apiBase(provider, auth);
+    const { v1Base, data, error } = await liveModelList(provider, auth, routeOpts, composeSignal(REQUEST_TIMEOUT, signal));
+    if (error) return fellBackModels(error);
     const v1betaBase = toGeminiBase(v1Base);
-    const timeout = withTimeout(REQUEST_TIMEOUT);
-    const fetchSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
-    const res = await fetch(`${v1Base}/models`, {
-      redirect: "error",
-      headers: applyHeaders(new Headers(), { ...headersOf(provider, auth, routeOpts), Authorization: `Bearer ${key}` }),
-      signal: fetchSignal,
-    });
-    const { json, text } = await jsonOrText(res, { maxBytes: 1024 * 1024 });
-    if (!res.ok) {
-      if (res.status === 401 && /unauthorized\s+client\s+detected/i.test(String(text))) {
-        return fellBackModels("客户端标识被拒（请开启 send-codex-headers，或在「自定义请求头」面板调整预设 / User-Agent）");
-      }
-      return fellBackModels(`HTTP ${res.status}`);
-    }
-    if (!Array.isArray(json?.data)) return fellBackModels("模型列表格式无效");
     const out = {};
-    for (const m of json.data) {
+    for (const m of data) {
       if (!m?.id) continue;
       const name = m.name ?? m.display_name;
       const endpoints = m.supported_endpoint_types?.length ? { endpoints: m.supported_endpoint_types } : {};
@@ -1475,29 +1610,18 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
       methods: [
         {
           type: "api",
-          label: "API Key（推荐）",
-          // The current host owns the one native Key input and saves it.
-          // Its authorize callback does not receive that Key for validation.
-          ...(input?.magpie ? {
-            authorize: async (inputs) => {
-              const site = siteOf(inputs?.site) === SITES.air ? "air" : "org";
-              return {
-                type: "success",
-                metadata: {
-                  site,
-                  ...(site === "air" ? { apiBase: `${SITES.air.api}/v1` } : {}),
-                },
-              };
-            },
-          } : {}),
-          prompts: [SITE_PROMPT],
+          label: "API Key 快捷接入（推荐）",
+          placeholder: "粘贴站点「令牌」页的模型 API Key",
+          // Magpie skips native key entry for methods with prompts + authorize.
+          prompts: [input?.magpie ? MODEL_SITE_PROMPT : SITE_PROMPT],
         },
         {
           type: "oauth",
-          label: "GitHub（需系统访问令牌）",
+          label: "GitHub 授权（需系统访问令牌）",
           authorize: async (inputs) => {
             const token = String(inputs?.accessToken ?? "").trim();
-            if (!token) return { type: "failed", error: "请输入系统访问令牌；如已有模型 Key，请改用 API Key 接入。" };
+            const error = ACCESS_TOKEN_PROMPT.validate(token);
+            if (error) return { type: "failed", error };
             const selected = siteOf(inputs?.site);
             let state, cfg;
             let stateCookie = "";
@@ -1507,7 +1631,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
               state = st.state;
               stateCookie = st.stateCookie ?? "";
               cfg = await siteAuthConfig(selected.site);
-              if (!cfg.ok || !cfg.id) throw new Error("invalid OAuth configuration");
+              if (!cfg.ok || !cfg.id) return { type: "failed", error: `${cfg.why}，请核对站点或改用 API Key 接入。` };
             } catch {
               return { type: "failed", error: "无法获取 GitHub 授权配置，请检查网络或站点验证后重试，也可改用 API Key 接入。" };
             }
@@ -1542,59 +1666,28 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
         },
         {
           type: "oauth",
-          label: "系统访问令牌（读取已有 Key）",
-          authorize: async (inputs) => {
-            const token = String(inputs?.accessToken ?? "").trim();
-            if (!token) return { type: "failed", error: "请输入系统访问令牌；如已有模型 Key，请改用 API Key 接入。" };
-            const userId = String(inputs?.userId ?? "").trim();
-            if (!/^[1-9][0-9]*$/.test(userId)) return { type: "failed", error: "用户 ID 需为站点控制台里的纯数字 ID；可在站点「令牌」页请求头 New-Api-User 中查看。" };
-            const keyId = String(inputs?.modelKeyId ?? "").trim();
-            const keyIdError = modelKeyIdProblem(keyId);
-            if (keyIdError) return { type: "failed", error: keyIdError };
-            const selected = siteOf(inputs?.site);
-            const site = selected.site === SITES.air.site ? "air" : "org";
-            return {
-              url: `${selected.site}/console/token`,
-              method: "auto",
-              instructions: "若未自动打开浏览器，请手动打开站点「令牌」页。在 ID 列可查看每把模型 Key 的数字 ID：只有一把启用 Key 时不必填写；有多把时填写要使用的那把的 ID。系统访问令牌在个人设置 → 访问令牌 中生成，与模型 Key 不是同一件东西。插件只读取已有模型 Key，不创建、轮换或修改；保存后请运行模型测试确认可用。",
-              callback: async () => {
-                let found;
-                try {
-                  found = await storedKeyOf(selected.site, token, userId, keyId);
-                } catch {
-                  return { type: "failed", error: "读取模型 Key 时请求失败或超时，请重试或改用 API Key 接入。" };
-                }
-                if (found.kind !== "found") {
-                  const extra = found.kind === "ambiguous" || found.kind === "incomplete"
-                    ? "。可在「模型 Key ID」中填写目标 Key 的 ID，或改用 API Key 接入"
-                    : "。请检查系统访问令牌、用户 ID 与站点后重试，或改用 API Key 接入";
-                  return { type: "failed", error: keyProblem(found.kind) + extra + "。" };
-                }
-                return {
-                  type: "success",
-                  key: found.key,
-                  metadata: {
-                    site,
-                    ...(site === "air" ? { apiBase: `${SITES.air.api}/v1` } : {}),
-                    accessToken: token,
-                    userId,
-                  },
-                };
-              },
-            };
-          },
+          label: "系统访问令牌导入（需用户 ID）",
+          authorize: inputs => systemTokenFlow(inputs, Boolean(input?.magpie)),
           prompts: [SITE_PROMPT, ACCESS_TOKEN_PROMPT, {
             type: "text",
             key: "userId",
             message: "用户 ID（站点「令牌」页请求头 New-Api-User 的纯数字值）",
-            validate: value => /^[1-9][0-9]*$/.test(String(value ?? "").trim()) ? undefined : "用户 ID 需为纯数字",
-          }, {
+            placeholder: "填写用户 ID，多把模型 Key 时再选 ID",
+            validate: userIdProblem,
+          }, ...(input?.magpie ? [] : [{
             type: "text",
             key: "modelKeyId",
             message: "模型 Key ID（可选：站点「令牌」页 ID 列的纯数字值）",
             validate: modelKeyIdProblem,
-          }],
+          }])],
         },
+        ...(input?.magpie ? [{
+          type: "api",
+          label: "API Key 检查后保存",
+          // Magpie's keyAsked skips the native key field for this method.
+          prompts: [MODEL_SITE_PROMPT, MODEL_KEY_PROMPT],
+          authorize: (inputs, { signal } = {}) => checkedKeySignIn(inputs, routeOpts(), signal),
+        }] : []),
       ],
 
       // Inline replay avoids resource-local item lookups when complete contents

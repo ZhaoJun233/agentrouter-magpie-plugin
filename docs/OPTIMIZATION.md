@@ -1,8 +1,10 @@
-# 0.1.19 优化与兼容边界
+# 0.2.0 优化与兼容边界
+
+0.2.0 简化 Magpie 账号导入。下面的登录章节记录了新版交互和旧账号兼容规则。旧版本的验证结果仅适用于对应版本。
 
 [使用说明](<../README.md>) · [版本记录](<../CHANGELOG.md>) · [MIT 许可](<../LICENSE>)
 
-本文说明 **0.1.19** 的 Gemini Native Schema 数值约束归一化（[request.mjs](<../request.mjs>)）与瞬态错误正文防误判 413 `request_too_large` 隔离（[response.mjs](<../response.mjs>)），**0.1.18** 的余额查询成功缓存（5 分钟）与阿里云 WAF 退避冷却（10 分钟）、兼容 Magpie `keepLast` 历史余额保留（`asks again` / `signIn: "kept"`）、站内接口中性请求头与恢复指引，**0.1.17** 的 Antigravity（`agy`）与多客户端请求头预设、Gemini 专用隔离及「自定义请求头」提供商面板，**0.1.16** 的余额查询超时预算与回退优化、401 `unauthorized client detected` 防误标过期与面板首屏稳定化，0.1.15 的控制面与本地文件安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据升级及 `/responses/compact` 与工具 Schema 清理，0.1.14 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.1.19，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
+本文说明 **0.1.19** 的 Gemini Native Schema 数值约束归一化（[request.mjs](<../request.mjs>)）与瞬态错误正文防误判 413 `request_too_large` 隔离（[response.mjs](<../response.mjs>)），**0.1.18** 的余额查询成功缓存（5 分钟）与阿里云 WAF 退避冷却（10 分钟）、兼容 Magpie `keepLast` 历史余额保留（`asks again` / `signIn: "kept"`）、站内接口中性请求头与恢复指引，**0.1.17** 的 Antigravity（`agy`）与多客户端请求头预设、Gemini 专用隔离及「自定义请求头」提供商面板，**0.1.16** 的余额查询超时预算与回退优化、401 `unauthorized client detected` 防误标过期与面板首屏稳定化，0.1.15 的控制面与本地文件安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据升级及 `/responses/compact` 与工具 Schema 清理，0.1.14 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.2.0，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
 
 0.1.19 解决两类线上兼容性问题：（1）Antigravity（`agy`）等客户端按 proto3 JSON 规范将 Gemini Schema 的 `int64` 字段（如 `maxItems`）序列化为字符串（`"12"`），触发 AgentRouter `gemini-4-carbon` 渠道 HTTP 400 `value at properties.steps.maxItems must be a number`。在 [request.mjs](<../request.mjs>) 中为 `POST .../models/*:generateContent` / `:streamGenerateContent` 新增 `normalizeGeminiSchemas()` 与 `prepareGeminiRequest()`（32 MiB / 2s 有界读取 + 快速正则短路），仅将工具声明与 `responseSchema` 中的数值约束关键字（`minItems`/`maxItems`/`minLength`/`maxLength`/`minProperties`/`maxProperties`/`minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`multipleOf` 及 snake_case）转为 JSON 数字，不触碰 `default`/`enum`/`example`/`const` 等数据关键字，也不对 Gemini 正文执行 Responses 过滤或历史内联；（2）当上游 429/500/502/503/504 瞬态错误的原文或 `code` 含有命中 Magpie 宿主 `bodyCapWords` 的短语时，宿主可能误将 503 繁忙改写为 413 `request_too_large`，诱发 Codex 误触发上下文压缩循环。在 [response.mjs](<../response.mjs>) 的 `transientFailureResponse()` 中镜像 `BODY_CAP_WORDS`，将命中时的截断（256 字符）URL 编码原文移入响应头 `x-agentrouter-upstream-error`，保持原始瞬态状态码与排障信息。已在 `wap-vps` 完成 `0.1.19-dev.1` 生产试部署复审。
 
@@ -75,11 +77,27 @@
 
 共享读取器是内部模块，不新增根入口公开 API。0.1.5 没有新增依赖、环境变量、提供商选项或登录配置迁移。
 
-## 3A. 0.1.8 登录与凭据边界
+## 3A. 0.2.0 登录与凭据边界
+
+### 提供商面板与文件预检
+
+本地 Magpie 0.1.3906 的 `internal/gui/assets/pluginpages.js` 在 `answer()` 中列出面板可用操作，没有账号写入接口。`ui/import-guide.html` 只推荐原生登录方式和预检本地文件。预检以文件为单位查重，不读取宿主账号，不把输入交给 `options.set`、网络、日志或浏览器持久存储。文件选择后立即清空控件，结果只保留行号、固定站点名称和格式提示。切换格式、清空或离开页面会使未完成的读取结果失效。
+
+### 本地批量预检和旧账号保护
+
+本地 Magpie 0.1.3906 的 `internal/plugin/host.js` 中，`settle()` 在新旧记录的 `whoOf()` 都为空且 Key 相同时会整条替换旧记录，不合并 `metadata`。该行为已用内存模拟账号复现。`internal/provider/pluginsignin.go` 和 `internal/cli/plugins_cli.go` 的登录调用均指定 `NewAccount`，仍会进入 `settle()`。四种手动登录都由宿主保存，插件无法拦截宿主最终的替换。生产环境已升级复核至 `magpie v0.1.5872`（内置 Bun `1.4.5`）：其 `settle()` 在匹配同账号或同 `secret` 时仍执行整条替换、不合并旧 `metadata`，新增的 `auth.import` 文件导入路径内部同样经由 `save()` → `settle()` 覆盖重复 Key（不提供原子只新增或字段级合并保证），证实 `0.2.0` 禁用 CLI 写入路径（`--apply` 退出码 `3`）与 4 种登录覆盖风险前置提醒持续必要。
+
+`import-accounts.mjs` 和面板共用 `ui/import-format.js`，文件内查重索引只在解析过程中存在。CLI 不启动宿主、不读取账号文件。有效文件指定 `--apply` 时返回 3，文件或参数错误时返回 2。恢复写入需要宿主在同一事务内判断冲突并拒绝覆盖。即使能预先列出账号，也无法排除检查和写入之间的并发变动。已有账号补授权还需要宿主支持选定账号并保留其余字段。
 
 ### API Key：先列出，原生单输入，只保存
 
-方法顺序为 API Key、GitHub、系统访问令牌，三种方式均可选择 org / air 站点。API Key 仅增加站点选择，密钥仍只在宿主原生输入框输入一次。当前宿主的 API `authorize` 不接收原生 key，无法在保存前验证；不添加第二个 key 字段、verified 标记或“已验证”徽章。**凭据已保存 / 宿主已登录 ≠ 模型已验证**，保存后须独立测试模型。
+Magpie 的入口依次为快捷接入、GitHub、系统访问令牌、检查后保存。Magpie 0.1.3906 的 `keyAsked` 会在 API 方法同时提供问题和 `authorize` 时跳过原生密钥框。快捷接入只声明站点问题，宿主负责保存密钥和 `modelSite`。显式 `endpoint`、已保存的 `apiBase` 仍优先，旧账号的 `site` 单独出现时只影响站点接口。保存后可独立测试模型。
+
+### 可选的 API Key 检查后保存
+
+Magpie 在原三个入口后追加第四个入口。它通过 `prompts` 和 `authorize` 触发 `keyAsked`，站点用 `modelSite` 选择，模型 Key 仅通过 `password` 问题输入一次。成功时宿主保存标准 `key` 和 `metadata.modelSite`。非 Magpie 宿主保留原三个入口。
+
+检查和常规模型发现共用 `liveModelList`，沿用请求头、禁止重定向和 1 MiB 响应限制。检查只允许两个预设站点，超时为 10 秒，接受宿主取消信号。仅实时响应至少含一个非空字符串模型 ID 且无显式错误时才保存。内置回退列表不参与判定。模型列表可能公开，仍需单独测试推理权限。
 
 ### GitHub：站点 → 管理令牌 → 用户浏览器 → 完整手动回调 → 已有 key
 
@@ -87,19 +105,21 @@
 
 配置读取只要求站点提供 GitHub client ID；不读取也不要求任何其他提供商的 OAuth 配置。兑换请求携带本次 state 接口签发的站点 session Cookie，仍限制在所选站点且不自动跟随兑换重定向。授权结果保存 `metadata.site`，新国内站账号额外保存 `apiBase`。
 
-GitHub 使用 `/oauth/github/magpie`，以避开原 SPA 回调的自动兑换；这依赖 GitHub 文档记载的“回调可按已注册 URL 的子目录匹配”规则，站点自身的兑换请求不发送 `redirect_uri`，因此该 URL 只需通过 authorize 一步。该规则没有在其他提供商上复现过，不据此外推。
+插件沿用 `/oauth/github/magpie`。根据 [GitHub 回调规则](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)，该地址需精确注册或符合站点应用的通配匹配设置。Magpie 的 `internal/provider/pluginsignin_paste.go` 仅转发指向本机端口的回调，无法接收站点 HTTPS 回调；生产环境 `magpie v0.1.5872` 实测确认宿主本身支持 `method: "auto"`，但上游站点 GitHub OAuth 注册的是固定 HTTPS `redirect_uri`（且不得绕过站点回调校验），在确认站点支持本机回调前仍维持手动粘贴完整回调 URL。站点明确关闭 GitHub 或配置响应明确失败时停止。
 
 查找已有 key 支持已知的 `data.items` / `data` 数组形状。候选须满足 `status=1`、非空、未掩码、未过期，并按实际 key 去重；只有唯一可用候选才能保存。只读取一页（`page_size=10`）：总数大于返回条数，或未提供总数且已返回 10 条时，按列表不完整处理。多个候选、无候选、未知形状或分页截断导致结果不确定时，改用原生 API Key 输入手动指定。不自动创建、轮换、补页重试或以空 key 成功。管理 API 调用成功也不证明模型调用成功。
 
 loader 对缺失 key 或保留占位 key 在网络前返回本地 `400 agentrouter_missing_api_key`；应手动保存真实模型 key 后再测，不把它误判为上游错误。
 
-### 系统访问令牌：用户 ID + 可选 Key ID，只读取已有 key
+### 系统访问令牌按需选择模型 Key
 
-模型 Key ID 只接受留空或以非零数字开头的正整数字符串；表单、授权入口与请求函数共用校验规则。即使宿主直接提交登录参数，非法 ID 也会在创建登录流程或发出请求前被拒绝。
+GitHub 方式从本站授权响应读取用户 ID，只接受安全正整数或规范正数字符串。无效 ID 会在查询模型 Key 前停止。[New API 当前用户文档](https://docs.newapi.pro/en/docs/api/management/user-management/user-self-get) 列出 `/api/user/self`，未确认 AgentRouter 支持仅凭系统令牌获取用户 ID；生产环境（`magpie v0.1.5872`）复核亦确认 `/api/user/self` 仍处于 WAF 滑块拦截态（由既有冷却与 `keepLast` 机制兜底），宿主侧无绕过 `New-Api-User` 要求的机制，系统访问令牌导入继续要求显式提供数字用户 ID，不探测用户 ID。
 
-新增的第三种方式不使用任何 OAuth 授权码。预置问题为站点、系统访问令牌（password 遮蔽输入）、用户 ID 与可选的模型 Key ID。该站点的用户接口必须同时带系统访问令牌和用户 ID：真实验证中只带令牌的同接口返回 401，因此用户 ID 不能省略。多把 Key 时必须填写 Key ID——该 ID 是站点「令牌」页 ID 列对用户可见的数字列，不是从响应反推的字段。
+Magpie 先询问站点、系统访问令牌和数字用户 ID。插件在授权阶段读取第一页（`page_size=50`）。明确还有下一页，或缺少总数且已达到分页上限时，视为列表不完整。只在列表完整且去重后唯一可用时自动选择。
 
-Key 选择规则：只有一把启用且完整的 Key 时直接使用；填写了 Key ID 时按 `GET /api/token/{id}` 只读读取该把，同一请求用于确认启用、非掩码与未过期；两者都没有唯一答案时失败并提示填写 Key ID，不代选、不补页、不重试。列表读取 `page_size=50`，总数大于返回条数或已达分页上限时按不完整处理。该方式不请求 `/api/oauth/*`，不创建、轮换或修改任何 Key；metadata 只写 `site`、`apiBase`（国内站）、`accessToken`、`userId`。
+存在已启用的掩码记录、多把可用 Key 或分页不完整时，通过宿主的 `method: "code"` 步骤询问数字 ID。提示最多列出 10 个有效数字 ID，不展示令牌名称和密钥。用户在「令牌」页确认名称后填写 ID，插件按 `GET /api/token/{id}` 读取并再次检查。空值或非正整数终止流程。响应包含 ID 且与请求不同也会终止。
+
+非 Magpie 宿主保留可选的 `modelKeyId` 问题。显式指定 ID 时跳过列表，只读对应 Key。该方式不调用 `/api/oauth/*`，不创建或修改 Key。metadata 只写 `site`、`apiBase`（国内站）、`accessToken`、`userId`。
 
 ### 已移除：LinuxDo OAuth 登录
 
@@ -107,7 +127,7 @@ Key 选择规则：只有一把启用且完整的 Key 时直接使用；填写�
 
 ### 旧配置与签到：保留账号设置
 
-新账号默认 `agentrouter.org`；选择国内站的新账号显式保存 `apiBase: https://ps.air-outer.com/v1`。模型地址仍依次采用显式 endpoint、已存 apiBase、默认国际站；旧账号只有 `site: air` 时不会自动切换模型端点。升级不改写旧账号 key、site、headers 或其他设置。GitHub 与系统访问令牌方式会询问站点和凭据，其余问题（端点、请求头、用户名密码、Cookie）不再作为登录问卷出现。原生 `auth.options` 只有布尔开关，模型校验使用独立面板和本插件 JSON 选项，**没有新增 Cookie 设置页**。需要高级配置时先备份，再使用 [README 的既有手动配置格式](<../README.md#手动配置文件格式plugin-authjson>)；不要把凭据写进布尔选项。
+新账号默认使用国际站。两种 API Key 入口均通过 `modelSite` 保存站点，GitHub 和系统令牌方式选择国内站时保存 `apiBase`。旧账号只有 `site: air` 时不会自动切换模型端点。升级不改写旧账号 key、site、headers 或其他设置。GitHub 与系统访问令牌方式会询问站点和凭据，其余问题（端点、请求头、用户名密码、Cookie）不再作为登录问卷出现。原生 `auth.options` 只有布尔开关，模型校验使用独立面板和本插件 JSON 选项，**没有新增 Cookie 设置页**。需要高级配置时先备份，再使用 [README 的既有手动配置格式](<../README.md#手动配置文件格式plugin-authjson>)；不要把凭据写进布尔选项。
 
 GitHub Cookie 是可选签到续期的高权限会话，不随升级自动采集或启用。本次未新增任何自动登录或签到续期机制。远程网关会将凭据保存在远程服务器；格式正确不代表会话有效、账号匹配或可通过 WAF。不得公开 Cookie、令牌或回调，也不能绕过授权确认、2FA 或验证码。
 
@@ -276,7 +296,7 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
 
 ## 11. 升级与回退
 
-1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.1.19 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
+1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.2.0 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
 2. 在受保护的位置备份当前插件版本、私有词表及宿主管理的配置；不要将凭据备份加入公开仓库。
 3. 使用已核验的完整本地包或完整插件目录升级，不能只覆盖入口文件。[body-inspection.mjs](<../body-inspection.mjs>) 与 0.1.10 新增的 [session-repair.mjs](<../session-repair.mjs>) 是运行时必需模块；0.1.13 起必需 [model-guard.mjs](<../model-guard.mjs>) 及 `ui/` 面板文件，0.1.14 起还必需 [model-notice.mjs](<../model-notice.mjs>)，0.1.17 起还必需 [headers.mjs](<../headers.mjs>) 及 `ui/request-headers.{html,js,css}`，漏带会导致加载或面板失败。
 4. 无需迁移认证字段或环境变量；升级前后核对旧 key、site 和其他设置不变，不必重新登录。新增有损开关默认关闭，旧开关值不改写。重新加载插件，让运行中的 loader 使用新源码与规则快照。先确认独立开关组合符合自己的使用意图。
@@ -291,7 +311,7 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
    回退到 0.1.11 会失去 [Issue #21](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/21) 的登录占位 `0 / 0` 余额拦截与 WAF 错误透传修复。
    回退到 0.1.10 会失去上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动分流、路径归一化、`x-goog-api-key` 注入以及单元素数组错误封套识别。
    回退到 0.1.9 会失去会话资源清理开关和本次中文功能说明，恢复旧开关行为；不会恢复已经在先前发送副本中丢弃的上下文，也不改写客户端文件。
-6. 回退至 npm 0.1.7 会得到 0.1.7 的 LinuxDo 登录入口（该入口已通过真实验证判定不可用），并失去系统访问令牌方式；回退至 0.1.6 会再失去站点选择、OAuth session 透传及本次 assistant 历史与 Windows 权限修复。已存的显式 apiBase 仍是旧版本识别的字段，回退不会自动撤销新账号的站点选择；应保留并核对原有配置备份。更早版本还会失去各自后续引入的密钥保护、诊断、SSE 或过滤修复；回退不能恢复已缺失的上游历史。
+6. 0.2.0 之前的插件无法识别 `modelSite`，回退前应核对两种 API Key 入口创建的国内站账号的模型地址和站点。回退至 npm 0.1.7 会得到 0.1.7 的 LinuxDo 登录入口（该入口已通过真实验证判定不可用），并失去系统访问令牌方式；回退至 0.1.6 会再失去站点选择、OAuth session 透传及本次 assistant 历史与 Windows 权限修复。已存的显式 apiBase 仍是旧版本识别的字段，回退不会自动撤销新账号的站点选择；应保留并核对原有配置备份。更早版本还会失去各自后续引入的密钥保护、诊断、SSE 或过滤修复；回退不能恢复已缺失的上游历史。
 
 本节不要求重新登录、提交真实 Cookie、执行自动签到或回放私有会话。涉及真实流量的验收应单独评估并由部署者授权。
 
@@ -307,6 +327,8 @@ npm pack --dry-run
 ```
 
 Python 命令仅执行维护脚本的测试部分，不调用 Docker。这些回归不需要真实账号或凭据；不要用真实登录或生产请求替代合成回归。
+
+0.2.0 发布准备在 Windows、Node.js v24.22.1、Python 3.13.12 上完成 **Node.js 528 项、policy 14 项、Python 2 项**本地回归；打包预检为 **31 个文件**（包含 `import-accounts.mjs`、`ui/import-guide.{html,js,css}`、`ui/import-format.js` 与 `ui/package.json`，不包含测试文件、私有词表、凭据或会话记录）。已在生产环境（`magpie v0.1.5872`，内置 Bun `1.4.5`）完成 `0.2.0` 离线包 31 文件部署生效与 10 项非破坏性生产复审（覆盖启动/运行日志、插件与 3 个面板资源注册、既有账号与选项零变更、路由与模型转发健康度、CLI TXT/CSV 预检与 `--apply` 退出码 `3`、4 种登录覆盖风险前置提醒、GitHub 禁用配置/无效用户 ID/掩码列表防护），并同步复核 `settle()` / `auth.import`、`/api/user/self` WAF 态与 `method: "auto"` 三项宿主及站点外部边界。
 
 0.1.19 发布准备在 Windows、Node.js v24.22.1、Python 3.13.12 上完成 **Node.js 501 项、policy 14 项、Python 2 项**本地回归；打包预检为 25 个文件，不包含测试文件、私有词表、凭据或会话记录，并已在生产环境完成 `0.1.19-dev.1` 试部署复审。
 

@@ -7,7 +7,7 @@
 - [贡献指南](<CONTRIBUTING.md>)：Issue → PR → 自动检查 → 人工审查。
 - [安全政策](<SECURITY.md>)：敏感信息处理与私密漏洞报告。
 - [优化设计与升级指南](<docs/OPTIMIZATION.md>)：问题背景、与参考项目的取舍、兼容边界、升级/回滚与本地验证。
-- [更新日志](<CHANGELOG.md>)：0.1.19 及更早历史版本的完整变更记录。
+- [更新日志](<CHANGELOG.md>) 收录 0.2.0 和历史版本的变更记录。
 - [本地签到说明](<LOCAL-CHECKIN.md>)：独立签到工具的使用与安全边界。
 
 **本文目录：**
@@ -25,6 +25,10 @@
 ---
 
 ## 近期更新
+
+### 0.2.0 账号导入简化
+
+已有模型 API Key 时，选站点后只需粘贴一次。使用系统访问令牌时，Magpie 会先检查已有模型 Key。只有一把可用时自动选中，多把或列表不完整时再填写数字 ID，无需重新输入系统访问令牌。
 
 ### 0.1.19：Gemini Schema 数值归一化与瞬态错误防误判 413
 
@@ -47,7 +51,7 @@
 { "headerPreset": "codex", "geminiHeaderPreset": "agy", "customHeaders": "", "geminiCustomHeaders": "" }
 ```
 
-> 更早版本（0.1.16 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.19**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
+> 更早版本（0.1.16 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.2.0**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
 
 ---
 
@@ -63,19 +67,19 @@
 
 ```bash
 # 在有 Node.js / npm 的终端查询目标版本；确认可用后再安装
-npm view opencode-agentrouter-auth@0.1.19 version --registry=https://registry.npmjs.org
+npm view opencode-agentrouter-auth@0.2.0 version --registry=https://registry.npmjs.org
 
 # Docker：查询成功后安装，容器名按你的实际部署修改
-docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.19
+docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.2.0
 
 # 或者，本地 / 原生进程部署
-magpie plugin add npm:opencode-agentrouter-auth@0.1.19
+magpie plugin add npm:opencode-agentrouter-auth@0.2.0
 ```
 
 - Docker 与原生进程命令二选一。安装后用 `magpie plugin list --json`（Docker 中在命令前加 `docker exec magpie`）核对插件，再在面板检查 AgentRouter 的插件选项和登录状态。
 - 如果版本查询返回 `E404`，该版本在所查 registry 尚不可用；不要把源码版本号当成 npm 已发布证明，可改用下方源码安装。若仅宿主安装失败，可运行 `magpie plugin registry` 检查它实际使用的 registry；查询命令不会替你修改宿主设置。
 - 已用本地目录安装的用户，继续更新原目录即可；不要直接再添加一份 npm 插件。先备份并确认宿主如何关联插件路径、认证及选项，再决定是否迁移，避免重复注册或丢失原配置。
-- 固定 `@0.1.19` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
+- 固定 `@0.2.0` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
 - 已通过 npm 安装的用户，升级或降级前须确认当前宿主的**单包替换方式以及认证/选项保留行为**；未确认前暂停操作，不直接重复执行 `plugin add`。旧版本也须经 npm 查询确认存在，不能假设仓库旧版本都已发布。[升级/回滚指南](<docs/OPTIMIZATION.md#11-升级与回退>)针对本地包/目录备份，不是已验证的 npm 定点降级流程。
 
 #### Docker 源码安装
@@ -103,22 +107,55 @@ magpie plugin add /path/to/agentrouter-magpie-plugin
 
 ### 2. 登录并绑定账号
 
-以下流程适用于已加载 0.1.19 的宿主（沿用 0.1.8 的登录方式；0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令，升级既有账号不要求重新登录：
+以下流程适用于已加载 0.2.0 的 Magpie。已有账号无需重新登录。新账号可从提供商页面添加，也可运行下方命令。
 
 ```bash
 docker exec -it magpie magpie plugin login agentrouter
 # 非 Docker 环境直接运行：magpie plugin login agentrouter
 ```
 
-按宿主显示顺序选择：
+| 手头已有的信息 | 选择方式 |
+|---|---|
+| 模型 API Key，只需调用模型 | API Key 快捷接入 |
+| 模型 API Key，希望先检查模型列表再保存 | API Key 检查后保存（Magpie） |
+| 系统访问令牌，已绑定 GitHub，希望通过浏览器授权 | GitHub 授权 |
+| 系统访问令牌和数字用户 ID | 系统访问令牌导入 |
+
+#### 账号导入向导与文件预检
+
+在 Magpie 的 AgentRouter 提供商编辑页打开「账号导入向导」，选择手头已有的资料，查看推荐的登录入口和步骤。回到「添加账号」选择对应入口完成登录。
+
+展开「批量文件预检」，选择格式和本地 UTF-8 文件。TXT 先选国际站或国内站，每行一条模型 API Key。CSV 使用 `site,key` 表头，站点填 `org` 或 `air`，每行两列。支持简单双引号包裹字段，字段内不能有逗号、双引号或换行。文件上限 256 KiB，最多 500 条非空数据行。
+
+预检只显示行号、站点和检查结果。同站重复会标出首次出现的行号，跨站使用同一条 Key 时请核对所有关联行。向导不上传文件、不显示密钥，也不写入账号。预检无法判断密钥有效性或与宿主已存账号的重复情况。
+
+#### 本地 CLI 批量预检
+
+**批量写入已停用。** Magpie 0.1.3906 在新旧记录都没有账号标识且 Key 相同时，可能整条替换旧记录，导致原先的站点、请求头或授权信息丢失。四种手动登录方式都可能受影响。请勿通过重复导入来补充授权。
+
+在插件目录用 Node.js 运行 [import-accounts.mjs](<import-accounts.mjs>)。请只使用自己的模型 API Key，将输入文件保存在仓库外、仅自己可读的位置。
+
+```sh
+# CSV 首行为 site,key
+node import-accounts.mjs ../accounts.csv
+
+# TXT 必须指定站点，国际站用 org，国内站用 air
+node import-accounts.mjs ../accounts.txt --site air
+```
+
+CLI 只读指定文件，不访问宿主。退出码 `0` 表示预检通过，`1` 表示预检中断，`2` 表示参数、文件或记录有误。旧脚本传入 `--apply` 时，即使预检通过也会停止并返回 `3`，整批零写入。
 
 #### 方案 A：API Key（最简，推荐）
 
 1. 登录所用的 AgentRouter [国际站](<https://agentrouter.org/>)或[国内站](<https://ps.air-outer.com/>)，在「令牌」页面复制你要使用的**模型 API Key**。若尚无密钥，请自行在站点管理，插件不会代建。
-2. 选择 `API Key（推荐）`，按宿主提示选择站点，在**宿主原生密钥输入框**粘贴一次并保存；没有第二个 key 字段。
+2. 选择 `API Key 快捷接入（推荐）`，选中账号所在站点，在**宿主原生密钥输入框**粘贴一次并保存。
 3. 新账号模型请求使用所选站点，默认国际站。保存后按下一节运行模型测试；**已保存 / 宿主显示已登录 ≠ 模型已验证可用**。
 
-当前宿主的 API `authorize` 不会收到原生输入框中的 key，插件无法在保存前验证它；也不新增 verified 标记或“已验证”状态徽章。仅有模型 key 时，余额和签到可能不可用，但不影响独立测试模型调用。
+密钥由宿主直接保存，插件不会在保存前发起模型调用。仅有模型 key 时，余额和签到可能不可用。
+
+**想先检查再保存？** 在 Magpie 选择「API Key 检查后保存」，选中站点，在遮蔽输入框粘贴一次模型 API Key。插件向所选站点请求一次 `GET /v1/models`，收到包含有效模型 ID 的列表后自动保存。检查限时 10 秒，失败或取消时不保存。若站点限制读取列表，可用「API Key 快捷接入」直接保存。
+
+检查只确认能读取模型列表，不发送对话。站点可能公开列表，具体模型的调用权限和额度仍需通过模型测试确认。
 
 #### 方案 B：GitHub 授权（需要管理令牌及手动回调）
 
@@ -134,12 +171,12 @@ docker exec -it magpie magpie plugin login agentrouter
 
 #### 方案 C：系统访问令牌（读取已有 Key）
 
-适合已登录站点、知道自己用户 ID 与模型 Key ID 的账号，流程为：**选择站点 → 系统访问令牌 → 用户 ID →（多把 Key 时）模型 Key ID → 读取已有模型 key**。
+适合知道用户 ID、希望同时接入账号信息的用户。通常只需**选择站点 → 粘贴系统访问令牌 → 填写用户 ID**。
 
 1. 在 AgentRouter「个人设置」→「访问令牌」复制**系统访问令牌**（管理凭据，非模型 API Key）。
-2. 选择「系统访问令牌（读取已有 Key）」和站点，粘贴系统访问令牌。
+2. 选择「系统访问令牌导入（需用户 ID）」和站点，粘贴系统访问令牌。
 3. 填写**用户 ID**：站点用户接口必须同时带用户 ID（否则返回 401），即站点「令牌」页请求头 `New-Api-User` 的纯数字值。
-4. **模型 Key ID 可留空**：只有一把启用且完整的 Key 时直接使用；有多把时，复制站点「令牌」页 **ID 列**的数字 ID，插件按 `GET /api/token/{id}` 只读读取该把 Key。
+4. 仅在列表完整且只有一把可用 Key 时自动选中。若有多把、存在已启用的掩码记录或分页不完整，在站点「令牌」页核对名称，将 **ID 列的数字**填入 Magpie 的 `Code` 栏。不要在这里粘贴密钥或系统访问令牌。
 5. 插件只读取，不创建、轮换或修改任何 Key，也不请求 OAuth 接口。筛选与恢复规则与 GitHub 方案相同。
 
 > **为什么没有 LinuxDo 方案？** 0.1.7 曾提供 LinuxDo 授权登录，但真实验证证明其授权会回落到站点注册路由 `/oauth/linuxdo`，站点前端会立即自兑换 `/api/oauth/linuxdo` 并跳转，地址栏不再保留可用的 `code`/`state`。该入口已在 0.1.8 整体移除；LinuxDo 账号请在浏览器登录站点后，改用「系统访问令牌」方式。
@@ -255,7 +292,8 @@ AgentRouter 模型网关（`/v1/models`、`/v1/responses`、`/v1/messages` 及 G
 |---|---|---|
 | **API Key** | 站点选择、宿主原生单个模型 key 输入框 | 保存不验证；可测试对话与模型列表，不能据此推算余额 |
 | **GitHub** | 站点选择、系统访问令牌（遮蔽输入），浏览器授权后完整手动回调 | 查找唯一已有模型 key；管理令牌和宿主登录状态不等于模型验证 |
-| **系统访问令牌** | 站点选择、系统访问令牌（遮蔽输入）、用户 ID、可选的模型 Key ID | 只读取该账号已有模型 key；不请求 OAuth，不创建或轮换 Key |
+| **系统访问令牌** | 站点、系统访问令牌（遮蔽输入）、用户 ID，必要时补选模型 Key ID | 只读取已有模型 key，不创建或轮换 Key |
+| **API Key 检查后保存** | 站点、遮蔽输入的模型 API Key | 实时模型列表检查通过后保存，仍需单独确认推理权限 |
 
 #### 凭据用途区分
 
@@ -266,15 +304,15 @@ AgentRouter 模型网关（`/v1/models`、`/v1/responses`、`/v1/messages` 及 G
 
 #### 端点与站点分离规则
 
-- **`endpoint` / `apiBase`**：决定对话和模型列表地址。优先级为 `显式 endpoint` → `已保存的 apiBase` → 默认 `https://agentrouter.org/v1`。
+- 对话和模型列表地址优先使用显式 `endpoint`，其次为 `apiBase`，然后是新版 Magpie 两种 API Key 入口保存的 `modelSite`，默认使用 `https://agentrouter.org/v1`。
 - **`site`（`org` / `air`）**：决定余额和签到所用站点；新账号默认 `org`，升级保留旧值。
-- 0.1.7 起新登录国内站会显式保存 `apiBase: https://ps.air-outer.com/v1`。若旧账号只有 `site: air` 而没有 `endpoint` / `apiBase`，升级后模型仍走国际站，不会自动迁移；你也可刻意配置模型走国际站、余额/签到走国内站。
+- 0.2.0 的 Magpie 快捷接入和检查后保存均用 `modelSite` 同时指定模型和账号站点。GitHub 与系统访问令牌方式选择国内站时保存 `apiBase: https://ps.air-outer.com/v1`。若旧账号只有 `site: air` 而没有 `endpoint` / `apiBase`，升级后模型仍走国际站，不会自动迁移；你也可刻意配置模型走国际站、余额/签到走国内站。
 
 #### API Key 保存与常见故障恢复
 
 - **保存不等于验证**：保存后运行 `magpie provider test agentrouter` 判断模型是否可用。
 - **本地 `400 agentrouter_missing_api_key`**：loader 遇到缺失 key 或保留占位 key 会在发网前直接拒绝；改选 API Key 保存真实模型 key 后重测。
-- **旧配置端点误填 key**：`endpoint` 应为 HTTP(S) 地址，非 URL 端点会被忽略并回退到 `apiBase` 或默认值；切勿把 key 或凭据写入 URL。
+- **旧配置端点误填 key**：`endpoint` 应为 HTTP(S) 地址，非 URL 端点会被忽略并回退到 `apiBase`、`modelSite` 或默认值；切勿把 key 或凭据写入 URL。
 - **查 key 不确定**：GitHub / 系统访问令牌模式找不到唯一候选或分页不完整时，改用 API Key 手动填写（或为系统访问令牌填写站点「令牌」页的 Key ID）。
 
 ### 手动配置文件格式（plugin-auth.json）
@@ -379,7 +417,7 @@ AgentRouter 的每日额度由**重新登录**触发，余额查询成功不等�
 7. 使用系统访问令牌与用户 ID 调用 `/api/token/` 查找唯一启用、非空、未掩码、未过期的模型密钥；结果不确定时要求手动 API Key 恢复。
 
 **为什么回调带 `/magpie` 会显示“页面未找到”？**
-站点自身的 `/oauth/github` 是单页应用路由，页面加载后会**立即自行兑换 `code`**，导致用户从地址栏复制出来时 `code` 已失效（`code is incorrect or expired`）。`/oauth/github/magpie` 不是前端路由，站点显示「页面未找到」从而不会碰 `code`；GitHub 允许回调使用已注册地址的子目录（见 [授权 OAuth 应用](https://docs.github.com/zh/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)），且站点兑换 token 时不传 `redirect_uri`，因此照常复制地址栏即可。
+站点的 `/oauth/github` 页面会自行兑换授权码。插件请求站点的 `/oauth/github/magpie` 子路径，页面可能显示「页面未找到」。根据 [GitHub OAuth 应用文档](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)，回调地址须精确注册，或符合应用已启用的通配匹配规则。插件无法修改站点的注册配置。若 GitHub 拒绝回调地址，请停止该流程并选择其他登录方式。
 
 **系统访问令牌方式的区别**：不请求 `/api/oauth/*`、无需回调，直接带 `Authorization`（系统访问令牌）和 `New-Api-User`（用户 ID）读取 `GET /api/token/` 或指定 `GET /api/token/{id}`。
 
@@ -531,7 +569,7 @@ AgentRouter 前置内容过滤器拒绝文本时返回 HTTP **400**（`code: "co
 
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
-| 所有模型都无响应，面板 0/7，且**没有任何报错** | 旧版把 `sk-…` 存进了 `metadata.endpoint`，请求打到 `sk-…/v1` | 当前登录流程不询问端点；非 URL 端点会自动回退到 `apiBase` 或默认值，升级无需重新登录 |
+| 所有模型都无响应，面板 0/7，且**没有任何报错** | 旧版把 `sk-…` 存进了 `metadata.endpoint`，请求打到 `sk-…/v1` | 当前登录流程不询问端点；非 URL 端点会自动回退到 `apiBase`、`modelSite` 或默认值，升级无需重新登录 |
 | `/v1` 一律 `401 unauthorized client detected` | 自定义头里放了浏览器 `User-Agent` 等网关不认的标识 | 在「自定义请求头」面板清掉该头或「恢复默认」（`codex_cli_rs/0.101.0`） |
 | 某模型 `503 … 无可用渠道` | 面板列的是 models.dev 目录里已下架的模型 | 见「[模型列表从哪来](#模型列表从哪来)」，刷新站点列表并关闭已下架模型 |
 | 模型列表比预期少 | provider 编辑器里只选中了部分模型 | 运行 `magpie provider models agentrouter` 查看 `pickedFrom`，在编辑器里勾选 |

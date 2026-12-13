@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentRouter 账号导入向导</title>
+  <link rel="stylesheet" href="request-headers.css">
+  <link rel="stylesheet" href="import-guide.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="import-format.js" defer></script>
+  <script src="import-guide.js" defer></script>
+</head>
+<body>
+  <main class="panel-form">
+    <label class="control-title" for="source">手头有什么？</label>
+    <select id="source">
+      <option value="quick">模型 API Key，直接保存</option>
+      <option value="check">模型 API Key，先检查模型列表</option>
+      <option value="token">系统访问令牌和数字用户 ID</option>
+      <option value="github">有系统访问令牌，已绑定 GitHub，无需填写用户 ID</option>
+      <option value="existing">已添加账号，想补充授权</option>
+    </select>
+    <section aria-live="polite">
+      <p><span id="prefix">添加账号 → </span><strong id="method"></strong></p>
+      <p id="steps" class="control-description"></p>
+    </section>
+    <p class="control-description">预检仅识别文件内重复项。重新导入已有 Key 可能覆盖原账号设置。请勿通过重复登录补充授权。</p>
+    <details>
+      <summary>批量文件预检</summary>
+      <p class="control-description">仅在本地检查格式和重复项。面板和 CLI 均不写入账号。</p>
+      <label class="control-title" for="format">文件格式</label>
+      <select id="format">
+        <option value="csv">CSV · 首行 site,key，站点填 org 或 air</option>
+        <option value="org">TXT · 每行一条模型 Key，国际站</option>
+        <option value="air">TXT · 每行一条模型 Key，国内站</option>
+      </select>
+      <div class="actions">
+        <input id="file" type="file" hidden accept=".csv">
+        <button type="button" id="choose">选择文件并预检</button>
+        <button type="button" id="clear" class="secondary" disabled>清空结果</button>
+      </div>
+      <p id="status" role="status" class="status"></p>
+      <ul id="rows" aria-label="逐行预检结果" hidden></ul>
+    </details>
+  </main>
+</body>
+</html>
