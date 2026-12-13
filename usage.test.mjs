@@ -676,6 +676,34 @@ test('WAF block enters 10-minute cooldown, skips /api/user/self & login, and kee
   assert.match(second.usage.error, /登录响应未返回有效额度/);
 });
 
+test('usage keys are stable only within one cache and preserve credential field boundaries', () => {
+  const cache = _internal.createUsageCache();
+  const auth = { metadata: { username: 'example', password: 'sample' } };
+  const key = cache.keyFor({}, auth);
+  assert.equal(cache.keyFor({}, structuredClone(auth)), key);
+  assert.notEqual(_internal.createUsageCache().keyFor({}, auth), key);
+  assert.notEqual(cache.keyFor({ quotaPerUnit: 100 }, auth), key);
+  assert.notEqual(
+    cache.keyFor({}, { metadata: { username: 'a\0b', password: 'c' } }),
+    cache.keyFor({}, { metadata: { username: 'a', password: 'b\0c' } }),
+  );
+});
+
+test('changing a password invalidates the cached balance for the same user', async () => {
+  const p = await AgentRouterAuthPlugin();
+  const auth = { metadata: { username: 'example', password: 'first' } };
+  const balance = quota => json({ success: true, data: { quota, used_quota: 0, username: 'example' } });
+  const initial = await readUsage(auth, [balance(500000)], {}, undefined, p);
+  assert.equal(initial.usage.balance, '$1.00');
+  const cached = await readUsage(structuredClone(auth), [], {}, undefined, p);
+  assert.equal(cached.calls.length, 0);
+  assert.equal(cached.usage.balance, '$1.00');
+  auth.metadata.password = 'second';
+  const refreshed = await readUsage(auth, [balance(1000000)], {}, undefined, p);
+  assert.equal(refreshed.calls.length, 1);
+  assert.equal(refreshed.usage.balance, '$2.00');
+});
+
 test('Updating cookie, accessToken, userId, or site invalidates WAF cooldown immediately', async () => {
   const p = await AgentRouterAuthPlugin();
   const baseAuth = { key: 'sk-1', metadata: { cookie: 'session=old', accessToken: 'tok-1', userId: '303', site: 'org' } };
@@ -688,7 +716,6 @@ test('Updating cookie, accessToken, userId, or site invalidates WAF cooldown imm
     { ...baseAuth, metadata: { ...baseAuth.metadata, site: 'air' } },
   ];
   for (const nextAuth of variants) {
-    assert.notEqual(_internal.usageCacheKey({}, baseAuth), _internal.usageCacheKey({}, nextAuth));
     const res = await readUsage(
       nextAuth,
       [json({ success: true, data: { quota: 25000000, used_quota: 5000000, username: 'recovered' } })],
