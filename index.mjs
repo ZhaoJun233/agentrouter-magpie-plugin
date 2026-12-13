@@ -1,4 +1,5 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, scrypt } from "node:crypto";
+import { promisify } from "node:util";
 import { explainResponse } from "./response.mjs";
 import { prepareRequest } from "./request.mjs";
 import { loadTextFilter } from "./content-filter.mjs";
@@ -1072,6 +1073,8 @@ function cloneUsageResult(result) {
   };
 }
 
+const deriveUsageKey = promisify(scrypt);
+
 function createUsageCache({
   now = () => Date.now(),
   balanceTtlMs = USAGE_BALANCE_CACHE_MS,
@@ -1090,7 +1093,7 @@ function createUsageCache({
     entries.set(key, value);
   };
   return {
-    keyFor(provider, auth) {
+    async keyFor(provider, auth) {
       const parts = [
         siteBase(provider, auth),
         quotaRate(provider),
@@ -1098,9 +1101,13 @@ function createUsageCache({
         userToken(auth),
         parseCookies(cookieText(auth)),
         String(meta(auth, "username") ?? "").trim(),
-        String(meta(auth, "password") ?? ""),
       ];
-      return createHmac("sha256", secret).update(JSON.stringify(parts)).digest("hex");
+      const context = createHmac("sha256", secret).update(JSON.stringify(parts)).digest();
+      const password = String(meta(auth, "password") ?? "");
+      if (!password) return context.toString("hex");
+      // Only legacy password accounts need a slow, per-account derivation.
+      const key = await deriveUsageKey(password, context, 32, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 });
+      return key.toString("hex");
     },
     get(key) {
       if (!key) return null;
@@ -1151,7 +1158,8 @@ async function usageOf(getAuth, provider, options = {}) {
   if (!auth) return { windows: [] };
   const routeOpts = options?.routeOpts;
   const usageCache = options?.usageCache;
-  const cacheKey = usageCache?.keyFor(provider, auth);
+  const cacheKey = await usageCache?.keyFor(provider, auth);
+  if (outerSignal?.aborted) return { error: "AgentRouter：余额查询已取消", windows: [] };
   const cached = cacheKey ? usageCache.get(cacheKey) : null;
   if (cached?.kind === "ok") {
     return cloneUsageResult(cached.usage);

@@ -676,16 +676,16 @@ test('WAF block enters 10-minute cooldown, skips /api/user/self & login, and kee
   assert.match(second.usage.error, /登录响应未返回有效额度/);
 });
 
-test('usage keys are stable only within one cache and preserve credential field boundaries', () => {
+test('usage keys are stable only within one cache and preserve credential field boundaries', async () => {
   const cache = _internal.createUsageCache();
   const auth = { metadata: { username: 'example', password: 'sample' } };
-  const key = cache.keyFor({}, auth);
-  assert.equal(cache.keyFor({}, structuredClone(auth)), key);
-  assert.notEqual(_internal.createUsageCache().keyFor({}, auth), key);
-  assert.notEqual(cache.keyFor({ quotaPerUnit: 100 }, auth), key);
+  const key = await cache.keyFor({}, auth);
+  assert.equal(await cache.keyFor({}, structuredClone(auth)), key);
+  assert.notEqual(await _internal.createUsageCache().keyFor({}, auth), key);
+  assert.notEqual(await cache.keyFor({ quotaPerUnit: 100 }, auth), key);
   assert.notEqual(
-    cache.keyFor({}, { metadata: { username: 'a\0b', password: 'c' } }),
-    cache.keyFor({}, { metadata: { username: 'a', password: 'b\0c' } }),
+    await cache.keyFor({}, { metadata: { username: 'a\0b', password: 'c' } }),
+    await cache.keyFor({}, { metadata: { username: 'a', password: 'b\0c' } }),
   );
 });
 
