@@ -1,4 +1,4 @@
-# AgentRouter 插件（Magpie / OpenCode）
+# AgentRouter 插件（Magpie）
 
 **v0.2.0 已发布** · [opencode-agentrouter-auth@0.2.0](https://www.npmjs.com/package/opencode-agentrouter-auth/v/0.2.0) · [GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.0) · [账号导入向导](#账号导入向导与文件预检) · [升级与回退](docs/OPTIMIZATION.md#11-升级与回退)
 
@@ -184,7 +184,7 @@ docker exec magpie magpie quota agentrouter
 
 ### 4. 在客户端中调用
 
-在兼容 OpenAI 接口的客户端（如 Chatbox、NextChat、OpenCode、Cherry Studio、Cursor 等）中配置：
+在兼容 OpenAI 接口的客户端（如 Chatbox、NextChat、Cherry Studio、Cursor 等）中配置：
 
 - **API 接口地址 (Base URL)**：`https://你的-magpie-域名/v1`（本地直连填 `http://localhost:3425/v1`）
 - **API Key**：你在 magpie 中配置的 Caller Key（网关访问密钥）
