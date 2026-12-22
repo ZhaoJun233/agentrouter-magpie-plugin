@@ -1,6 +1,6 @@
 import { redactResponsesBody } from "./content-filter.mjs";
 import { readCloneText } from "./body-inspection.mjs";
-import { repairSessionResources } from "./session-repair.mjs";
+import { isServerReference, repairSessionResources } from "./session-repair.mjs";
 
 // Replay complete items inline instead of asking a load-balanced resource to
 // retrieve them by an old item ID. Never remove call_id or opaque contents.
@@ -48,12 +48,6 @@ function hasInlineContent(item) {
   }
 }
 
-function isServerReference(item) {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-  return item.type === "item_reference" ||
-    (Object.hasOwn(item, "id") && Object.keys(item).every(key => key === "id"));
-}
-
 const MAX_BODY = 4 * 1024 * 1024;
 const RESPONSES_PATH = /\/responses(?:\/(?:compact|input_tokens))?$/;
 const GEMINI_GENERATE_PATH = /\/models\/[^/:]+(?:\/[^/:]+)*:(?:generateContent|streamGenerateContent)$/;
@@ -83,11 +77,24 @@ const SCHEMA_MAP = ["properties", "patternProperties", "$defs", "definitions", "
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 
+// Compare decimal values without converting the significand to a JS number.
+function decimalKey(text) {
+  const [mantissa, exponent = "0"] = text.split(/[eE]/);
+  const [whole, fraction = ""] = mantissa.replace(/^-/, "").split(".");
+  const digits = (whole + fraction).replace(/^0+/, "");
+  const sign = text.startsWith("-") ? "-" : "";
+  if (!digits) return sign + "0";
+  let end = digits.length;
+  while (digits[end - 1] === "0") end--;
+  return sign + digits.slice(0, end) + "e" + (Number(exponent) - fraction.length + digits.length - end);
+}
+
 function numberOf(text, integer) {
   const trimmed = text.trim();
   if (!(integer ? INTEGER_TEXT : NUMBER_TEXT).test(trimmed)) return undefined;
   const n = Number(trimmed);
-  return (integer ? Number.isSafeInteger(n) : Number.isFinite(n)) ? n : undefined;
+  if (integer) return Number.isSafeInteger(n) ? n : undefined;
+  return Number.isFinite(n) && decimalKey(trimmed) === decimalKey(String(n)) ? n : undefined;
 }
 
 function coerceSchemaNumbers(schema, depth = 0) {
@@ -145,10 +152,24 @@ export function normalizeGeminiSchemas(body) {
   return changed;
 }
 
-function mergedHeaders(request, init) {
-  const headers = new Headers(request?.headers);
-  new Headers(init.headers ?? {}).forEach((v, k) => headers.set(k, v));
-  return headers;
+// Rewriting other fields must not round numeric literals in tool data. Older
+// engines cannot emit raw JSON, so skip the rewrite if a number would change.
+function parseForRewrite(text) {
+  if (!/[\[:,]\s*(?:-?\d{16}|-?\d+[.eE]|-0\b)/.test(text)) return JSON.parse(text);
+  if (typeof JSON.rawJSON === "function") {
+    return JSON.parse(text, (_, value, context) =>
+      typeof value === "number" && context.source !== String(value) ? JSON.rawJSON(context.source) : value);
+  }
+  const parsed = JSON.parse(text);
+  let quoted = false;
+  for (const [token] of text.matchAll(/"|\\.|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)) {
+    if (token === '"') quoted = !quoted;
+    else if (!quoted) {
+      const n = Number(token);
+      if (!Number.isFinite(n) || (String(n) !== token && decimalKey(token) !== decimalKey(String(n)))) return null;
+    }
+  }
+  return parsed;
 }
 
 function isPlainJson(headers) {
@@ -164,22 +185,27 @@ function withBody(init, headers, body) {
 
 async function prepareGeminiRequest(request, init) {
   if ((init.method ?? request?.method ?? "GET").toUpperCase() !== "POST") return init;
-  const headers = mergedHeaders(request, init);
+  const headers = new Headers(init.headers ?? request?.headers);
   if (!isPlainJson(headers)) return init;
   let text = init.body;
   if (text == null && request) text = await readCloneText(request, {
     maxBytes: GEMINI_MAX_BODY, timeoutMs: 2000, signal: init.signal ?? request.signal,
   });
   // A cheap look first: most requests carry no numeric string to fix.
-  if (typeof text !== "string" || text.length > GEMINI_MAX_BODY || !SCHEMA_NUMBER_STRING.test(text)) return init;
+  if (typeof text !== "string" || text.length > GEMINI_MAX_BODY || !SCHEMA_NUMBER_STRING.test(text) ||
+      Buffer.byteLength(text) > GEMINI_MAX_BODY) return init;
   let body;
-  try { body = JSON.parse(text); } catch { return init; }
+  try { body = parseForRewrite(text); } catch { return init; }
   if (!normalizeGeminiSchemas(body)) return init;
   return withBody(init, headers, body);
 }
 
+const COMPOSED_SCHEMA = ["$ref", "$dynamicRef", "$recursiveRef", "anyOf", "oneOf", "allOf", "if", "then", "else",
+  "dependentSchemas", "dependencies", "patternProperties", "unevaluatedProperties"];
+
 function pruneSchemaRequired(schema, depth = 0) {
   if (depth > 16 || !schema || typeof schema !== "object" || Array.isArray(schema)) return false;
+  if (COMPOSED_SCHEMA.some(key => Object.hasOwn(schema, key))) return false;
   const properties = schema.properties !== null && typeof schema.properties === "object" && !Array.isArray(schema.properties)
     ? schema.properties
     : undefined;
@@ -207,13 +233,6 @@ function pruneSchemaRequired(schema, depth = 0) {
       if (pruneSchemaRequired(item, depth + 1)) changed = true;
     }
   }
-  for (const key of ["anyOf", "oneOf", "allOf"]) {
-    if (Array.isArray(schema[key])) {
-      for (const branch of schema[key]) {
-        if (pruneSchemaRequired(branch, depth + 1)) changed = true;
-      }
-    }
-  }
   if (schema.additionalProperties && typeof schema.additionalProperties === "object" && !Array.isArray(schema.additionalProperties)) {
     if (pruneSchemaRequired(schema.additionalProperties, depth + 1)) changed = true;
   }
@@ -226,7 +245,7 @@ export function patchToolSchemas(body) {
   for (const tool of body.tools) {
     if (!tool || typeof tool !== "object" || tool.strict === true) continue;
     const target = tool.function !== null && typeof tool.function === "object" ? tool.function : tool;
-    if (pruneSchemaRequired(target.parameters)) changed = true;
+    if (target.strict !== true && pruneSchemaRequired(target.parameters)) changed = true;
   }
   return changed;
 }
@@ -243,15 +262,15 @@ export async function prepareRequest(input, init = {}, { portableResponses = tru
   if (GEMINI_GENERATE_PATH.test(pathname)) return prepareGeminiRequest(request, init);
   if (!portableResponses && !textFilter && !sessionRepair) return init;
   if (!RESPONSES_PATH.test(pathname) || (init.method ?? request?.method ?? "GET").toUpperCase() !== "POST") return init;
-  const headers = mergedHeaders(request, init);
+  const headers = new Headers(init.headers ?? request?.headers);
   if (!isPlainJson(headers)) return init;
   let text = init.body;
   if (text == null && request) text = await readCloneText(request, {
     maxBytes: MAX_BODY, timeoutMs: 2000, signal: init.signal ?? request.signal,
   });
-  if (typeof text !== "string" || text.length > MAX_BODY || new TextEncoder().encode(text).byteLength > MAX_BODY) return init;
+  if (typeof text !== "string" || text.length > MAX_BODY || Buffer.byteLength(text) > MAX_BODY) return init;
   let body;
-  try { body = JSON.parse(text); } catch { return init; }
+  try { body = parseForRewrite(text); } catch { return init; }
   if (!body || typeof body !== "object" || Array.isArray(body)) return init;
   const repaired = sessionRepair === true ? repairSessionResources(body) : { body, changed: false };
   body = repaired.body;

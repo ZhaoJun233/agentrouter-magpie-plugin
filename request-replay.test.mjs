@@ -21,6 +21,72 @@ async function capture(t, input, init, enabled = true) {
   t.after(() => { globalThis.fetch = old; });
   const l = await loader(enabled); await l.fetch(input, init); return seen;
 }
+test("Responses and Gemini rewrites retain explicit header deletions", async t => {
+  const p = await plugin({}, { customHeaders: "originator:" });
+  const l = await p.auth.loader(async () => ({ key: "test-key" }), {});
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (target, init) => {
+    const request = new Request(target, init);
+    seen.push([request.headers.get("originator"), request.headers.get("digest"), request.headers.get("x-test")]);
+    return Response.json({});
+  });
+  for (const [path, body] of [[url, history()], ["https://example.test/v1/models/m:generateContent",
+    { generationConfig: { responseSchema: { maxItems: "2" } } }]]) {
+    await l.fetch(new Request(path, { method: "POST", body: JSON.stringify(body),
+      headers: { "content-type": "application/json", originator: "old", digest: "stale", "x-test": "keep" } }));
+  }
+  assert.deepEqual(seen, [[null, null, "keep"], [null, null, "keep"]]);
+});
+
+test("model inspection uses the same cleared content encoding as the outgoing request", async t => {
+  const p = await plugin({}, { customHeaders: "Content-Encoding:", maxModelAttempts: 2 });
+  const l = await p.auth.loader(async () => ({ key: "test-key" }), {});
+  const mock = t.mock.method(globalThis, "fetch", async (target, init) => {
+    assert.equal(new Request(target, init).headers.has("content-encoding"), false);
+    return Response.json({ model: "other" });
+  });
+  const res = await l.fetch(new Request(url, { method: "POST", body: JSON.stringify(history()),
+    headers: { "content-type": "application/json", "content-encoding": "x-custom" } }));
+  assert.equal(res.status, 400);
+  assert.equal(mock.mock.callCount(), 2);
+});
+
+test("without raw JSON support equivalent numeric spellings still allow inline replay", async () => {
+  const raw = JSON.rawJSON;
+  try {
+    JSON.rawJSON = undefined;
+    for (const number of ["1.0", "1.2e2", "0.00100", "9007199254740993", "1e-500"]) {
+      const body = '{"input":[{"id":"old","role":"user","content":"test"}],"temperature":' + number + '}';
+      const prepared = await prepareRequest(url, { method: "POST", body });
+      if (number === "9007199254740993" || number === "1e-500") assert.equal(prepared.body, body);
+      else assert.equal(JSON.parse(prepared.body).input[0].id, undefined);
+    }
+  } finally {
+    if (raw) JSON.rawJSON = raw;
+    else delete JSON.rawJSON;
+  }
+});
+
+test("optional JSON rewrites never round unrelated data in tool schemas", async () => {
+  const numbers = "9007199254740993,-9007199254740995,0.1234567890123456789,1e400";
+  const init = { method: "POST", body: '{"input":[{"id":"old","role":"user","content":"test"}],"tools":[{"parameters":{"enum":[' + numbers + ']}}]}' };
+  const prepared = await prepareRequest(url, init);
+  assert.ok(prepared.body.includes(numbers));
+  if (typeof JSON.rawJSON === "function") assert.equal(JSON.parse(prepared.body).input[0].id, undefined);
+});
+
+test("required may be declared via composition or governed by nested strict mode", () => {
+  const schema = { properties: { user: {} }, required: ["region"] };
+  const body = { tools: [
+    { parameters: { ...schema, allOf: [{ properties: { region: {} } }] } },
+    { parameters: { ...schema, $ref: "#/$defs/common" } },
+    { function: { strict: true, parameters: schema } },
+  ] };
+  const before = structuredClone(body);
+  assert.equal(patchToolSchemas(body), false);
+  assert.deepEqual(body, before);
+});
+
 test("portable inline history does not look up IDs on a different resource", async t => {
   const before = history(); const body = JSON.stringify(before);
   const seen = await capture(t, url, { method: "POST", body });

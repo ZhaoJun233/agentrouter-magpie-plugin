@@ -39,6 +39,15 @@ async function prepare(body, options = repairOptions, extra = {}) {
   return prepareRequest(url, init, options);
 }
 
+test("bare references follow item_reference semantics only in explicit lossy mode", async () => {
+  const ref = { id: id("msg") };
+  const body = { input: [ref, assistant()] };
+  assert.deepEqual(JSON.parse((await prepare(body, { portableResponses: true })).body), body);
+  const cleaned = repairSessionResources({ input: [ref, user()] });
+  assert.deepEqual(cleaned.body.input, [user()]);
+  await assert.rejects(prepare({ input: [ref] }), { code: "agent_router_session_repair_empty_input" });
+});
+
 async function capture(t, options = {}, body = history(), input = url, extra = {}) {
   const originalFetch = globalThis.fetch;
   const calls = [];

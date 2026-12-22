@@ -22,11 +22,16 @@ function emptyInputError() {
     "会话资源清理后没有可发送的输入。请关闭清理开关，或新建会话并补充必要上下文；未发送请求。");
 }
 
+export function isServerReference(item) {
+  return isObject(item) && (item.type === "item_reference" ||
+    (Object.hasOwn(item, "id") && Object.keys(item).length === 1));
+}
+
 function cleanItem(item) {
   const kind = item.type;
   // The Responses schema requires a reasoning ID. Dropping resource-bound
   // reasoning avoids manufacturing an invalid ID-less item in this lossy mode.
-  if (kind === "compaction" || kind === "item_reference" || kind === "reasoning" &&
+  if (kind === "compaction" || isServerReference(item) || kind === "reasoning" &&
       (item.encrypted_content || isServerId(item.id))) return null;
   const message = kind === "message" || kind === "agent_message" || kind == null && MESSAGE_ROLES.has(item.role);
   if (!message && !KNOWN_ITEMS.has(kind)) return item;

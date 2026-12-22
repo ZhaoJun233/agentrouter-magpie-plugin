@@ -41,7 +41,7 @@ function hasNestedError(value) {
 function hasErrorDetail(value) {
   return value != null && (messageText(value).trim().length > 0 || value.code === "content-blocked" ||
     [value.status, value.status_code, value.code].some(code => TRANSIENT_STATUSES.includes(numericCode(code))) ||
-    [value.code, value.type].some(code => TRANSIENT_CODES.includes(code)));
+    TRANSIENT_CODES.includes(value.code ?? value.type));
 }
 
 function inheritErrorStatus(ancestor, detail) {
@@ -116,8 +116,7 @@ function isBusinessError(e, depth = 0) {
 function transientFailureResponse(e, originalHeaders, retryAfterSeconds) {
   const numericStatus = [e.status, e.status_code, e.code].map(numericCode).find(value =>
     TRANSIENT_STATUSES.includes(value));
-  const code = [e.code, e.type].find(value =>
-    TRANSIENT_CODES.includes(value));
+  const code = e.code ?? e.type;
   const rateLimited = numericStatus === 429 || code === "rate_limit_exceeded";
   const busy = code === "overloaded_error" || code === "high_demand" ||
     /currently experiencing high demand/i.test(e.message ?? "");
@@ -309,11 +308,11 @@ async function inspectStream(res, retryAfterSeconds) {
       inflight = null;
       if (next.done) break;
       chunks.push(next.value);
-      bytes += next.value.byteLength;
-      if (bytes > PRELUDE_BYTES) break;
-      const result = scan(decoder.decode(next.value, { stream: true }));
+      const prefix = next.value.subarray(0, PRELUDE_BYTES - bytes);
+      bytes += prefix.byteLength;
+      const result = scan(decoder.decode(prefix, { stream: true }));
       if (result instanceof Response) { cancel("early upstream failure"); return result; }
-      if (result === true) return replay();
+      if (result === true || bytes === PRELUDE_BYTES) return replay();
     }
     return replay();
   } catch (error) {

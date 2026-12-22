@@ -15,9 +15,10 @@ AUTH_FILE="${AUTH_FILE:-/opt/magpie/config/magpie/plugin-auth.json}"
 [ -f "$AUTH_FILE" ] || { echo "找不到 $AUTH_FILE（用 AUTH_FILE=... 指定）"; exit 1; }
 
 python3 -c '
-import json,io,sys
-p=sys.argv[2]
-with io.open(p,encoding="utf-8") as f:
+import json, os, stat, sys, tempfile
+p = os.path.realpath(sys.argv[2])
+with open(p, encoding="utf-8") as f:
+    original = os.fstat(f.fileno())
     d=json.load(f)
 if "agentrouter" not in d:
     sys.exit("尚未登录 agentrouter")
@@ -26,13 +27,22 @@ if h:
     d["agentrouter"].setdefault("metadata",{})["headers"]=h
 else:
     d["agentrouter"].get("metadata",{}).pop("headers",None)
-with io.open(p,"w",encoding="utf-8") as f:
-    f.write(json.dumps(d,ensure_ascii=False,indent=2))
+data = json.dumps(d, ensure_ascii=False, indent=2).encode("utf-8")
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p))
+try:
+    with os.fdopen(fd, "wb") as staging:
+        staging.write(data)
+        staging.flush()
+        if hasattr(os, "fchown"):
+            os.fchown(fd, original.st_uid, original.st_gid)
+        os.chmod(tmp, stat.S_IMODE(original.st_mode))
+        os.fsync(fd)
+    os.replace(tmp, p)
+except BaseException:
+    os.unlink(tmp)
+    raise
 print("已更新自定义请求头" if h else "已清空自定义请求头，使用默认")
 ' "$1" "$AUTH_FILE"
-
-# 容器里以 65532 运行，改完要对得上
-chown 65532:65532 "$AUTH_FILE" 2>/dev/null || true
 
 if [ "${RESTART:-1}" = "1" ]; then
   if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -qx magpie; then

@@ -16,6 +16,17 @@ async function directory(t) {
   return dir;
 }
 
+test("escaped ticks do not steal code delimiters and CR-only lines keep code intact", () => {
+  const redact = filter();
+  assert.equal(redact("stray `\n\n`private-term` private-term").text, "stray `\n\n`private-term` [FILTERED]");
+  assert.equal(redact("\\` private-term `private-term`").text, "\\` [FILTERED] `private-term`");
+  assert.equal(redact("\\\\`private-term` private-term").text, "\\\\`private-term` [FILTERED]");
+  for (const code of ["    private-term", "```js\rprivate-term\r```"]) {
+    assert.equal(redact("private-term\r\r" + code + "\r\rprivate-term").text,
+      "[FILTERED]\r\r" + code + "\r\r[FILTERED]");
+  }
+});
+
 test("empty rules are disabled and invalid rules never echo their contents", () => {
   assert.equal(createTextFilter({ terms: [] }), null);
   for (const rules of [null, [], { terms: "private-term" }, { terms: [""] }, { terms: ["   "] }, { terms: [3] }, { terms: ["x".repeat(257)] }, { terms: Array(129).fill("private-term") }, { terms: ["private-term"], caseSensitive: "yes" }, { terms: ["private-term"], unknown: true }]) {

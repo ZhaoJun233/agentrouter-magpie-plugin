@@ -378,7 +378,7 @@ test("request-headers panel assets and package manifest adhere to Magpie sandbox
   assert.equal(pkg.magpie.options.geminiCustomHeaders, "");
 });
 
-test("request-headers panel script initializes, quick-fills, validates reserved headers, saves without clobbering unrelated options, and resets", async () => {
+async function headerPanel(storedOptions = {}) {
   const js = await readFile(new URL("ui/request-headers.js", import.meta.url), "utf8");
 
   function makeElement(id, props = {}) {
@@ -422,13 +422,6 @@ test("request-headers panel script initializes, quick-fills, validates reserved 
     "request-headers-status": makeElement("request-headers-status"),
   };
 
-  let storedOptions = {
-    modelGuardEnabled: false,
-    maxModelAttempts: 5,
-    retryAfterSeconds: 20,
-    userAgent: "agy",
-    customHeaders: { "X-Existing": "one" },
-  };
   const setCalls = [];
 
   const sandbox = {
@@ -454,6 +447,21 @@ test("request-headers panel script initializes, quick-fills, validates reserved 
   vm.runInNewContext(js, sandbox);
   await new Promise(resolve => setImmediate(resolve));
   await new Promise(resolve => setImmediate(resolve));
+  async function save() {
+    await elements["save-request-headers"].trigger("click");
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return { elements, chips, setCalls, save };
+}
+
+test("request-headers panel script initializes, quick-fills, validates reserved headers, saves without clobbering unrelated options, and resets", async () => {
+  const { elements, chips, setCalls } = await headerPanel({
+    modelGuardEnabled: false,
+    maxModelAttempts: 5,
+    retryAfterSeconds: 20,
+    userAgent: "agy",
+    customHeaders: { "X-Existing": "one" },
+  });
 
   assert.equal(elements["request-headers-controls"].disabled, false);
   assert.equal(elements["header-preset"].value, "agy");
@@ -495,4 +503,153 @@ test("request-headers panel script initializes, quick-fills, validates reserved 
   assert.equal(elements["gemini-header-preset"].value, "inherit");
   assert.equal(elements["custom-headers"].value, "");
   assert.equal(elements["gemini-custom-headers"].value, "");
+});
+
+test("panel rejects non-ByteString values by field without echoing the value", async () => {
+  for (const id of ["custom-headers", "gemini-custom-headers"]) {
+    const { elements, save, setCalls } = await headerPanel();
+    elements[id].value = "X-Client: 不可回显";
+    await save();
+    assert.equal(setCalls.length, 0);
+    assert.equal(elements[id].getAttribute("aria-invalid"), "true");
+    assert.match(elements["request-headers-status"].textContent, /X-Client/);
+    assert.doesNotMatch(elements["request-headers-status"].textContent, /不可回显/);
+  }
+});
+
+test("invalid stored header values do not block a request or discard valid ByteString fields", async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let sent;
+  globalThis.fetch = async (_input, init) => {
+    sent = new Headers(init.headers);
+    return Response.json({ candidates: [] });
+  };
+  const p = await plugin(undefined, {
+    customHeaders: "X-Client: 中文\nX-Latin: café",
+    geminiCustomHeaders: { "X-Gemini": "😀", "X-OK": "yes" },
+    userAgent: "测试", geminiUserAgent: "测试",
+  });
+  const loader = await p.auth.loader(async () => ({ key: "sk-test", metadata: { headers: "X-Account: 中文" } }), {});
+  await loader.fetch(geminiStreamUrl, { method: "POST", body: "{}" });
+  assert.equal(sent.get("user-agent"), HEADER_PRESETS.codex["User-Agent"]);
+  assert.equal(sent.get("x-latin"), "café");
+  assert.equal(sent.get("x-ok"), "yes");
+  for (const name of ["x-client", "x-gemini", "x-account"]) assert.equal(sent.has(name), false);
+});
+
+test("an unchanged implicit preset keeps incoming client passthrough", async () => {
+  const { save, setCalls } = await headerPanel({});
+  await save();
+  const incomingHeaders = { "User-Agent": "claude-cli/1" };
+  assert.deepEqual(resolveRequestHeaders({ pluginOptions: setCalls[0], incomingHeaders }),
+    resolveRequestHeaders({ pluginOptions: {}, incomingHeaders }));
+});
+
+test("saving unchanged custom UA shorthand preserves global and Gemini precedence", async () => {
+  const options = {
+    customHeaders: "X-Keep: yes\n  user-agent: old/1\nUser-Agent: old/2",
+    userAgent: "preferred/1",
+    geminiCustomHeaders: { "USER-AGENT": "old/3", "X-Gemini": "yes" },
+    geminiUserAgent: "preferred/2",
+  };
+  const { elements, save, setCalls } = await headerPanel(options);
+  assert.match(elements["preview-global"].textContent, /preferred\/1/);
+  assert.match(elements["preview-gemini"].textContent, /preferred\/2/);
+  await save();
+  assert.equal(setCalls.length, 1);
+  for (const isGemini of [false, true]) {
+    const effective = pluginOptions => resolveRequestHeaders({ pluginOptions, isGemini }).set;
+    assert.deepEqual(effective(setCalls[0]), effective(options));
+  }
+});
+
+for (const [headersKey, uaKey, preview] of [
+  ["customHeaders", "userAgent", "preview-global"],
+  ["geminiCustomHeaders", "geminiUserAgent", "preview-gemini"],
+]) {
+  test(uaKey + " shorthand keeps its own budget when saving a full header block", async () => {
+    for (const raw of [
+      "X-Keep: abc\nUser-Agent: A\n#".padEnd(32768, "c"),
+      Object.fromEntries(Array.from({ length: 64 }, (_, i) => ["X-" + i, "yes"])),
+    ]) {
+      const options = { [headersKey]: raw, [uaKey]: "preferred/1" };
+      const { elements, save, setCalls } = await headerPanel(options);
+      const effective = pluginOptions => resolveRequestHeaders({ pluginOptions, isGemini: uaKey === "geminiUserAgent" }).set;
+      for (let i = 0; i < 2; i++) {
+        assert.match(elements[preview].textContent, /preferred\/1/);
+        assert.match(elements[preview].textContent, /X-Keep|X-63/);
+        await save();
+        assert.equal(setCalls.length, i + 1);
+        assert.deepEqual(effective(setCalls[i]), effective(options));
+      }
+      await elements["reset-request-headers"].trigger("click");
+      await save();
+      assert.equal(setCalls[2][uaKey], undefined);
+      assert.equal(setCalls[2][headersKey], "");
+    }
+  });
+
+  test(uaKey + " shorthand cannot turn an oversized stored block into active headers", async () => {
+    const raw = ("X-Keep: abc\nUser-Agent: " + "A".repeat(60) + "\n#").padEnd(32769, "c");
+    const { elements, save, setCalls } = await headerPanel({ [headersKey]: raw, [uaKey]: "preferred/1" });
+    assert.match(elements[preview].textContent, /preferred\/1/);
+    assert.doesNotMatch(elements[preview].textContent, /X-Keep/);
+    await save();
+    assert.equal(setCalls.length, 0);
+    assert.match(elements["request-headers-status"].textContent, /32 KiB/);
+  });
+}
+
+test("editing just the global UA replaces its shorthand and preserves Gemini's separate override", async () => {
+  const { elements, save, setCalls } = await headerPanel({ userAgent: "before/1", geminiUserAgent: "other/2" });
+  elements["custom-headers"].value = "User-Agent: after/3";
+  await save();
+  assert.equal(setCalls[0].userAgent, undefined);
+  assert.equal(setCalls[0].customHeaders, "User-Agent: after/3");
+  assert.equal(setCalls[0].geminiUserAgent, "other/2");
+});
+
+test("an invalid UA shorthand is validated as a single field without echoing its contents", async () => {
+  const { elements, save, setCalls } = await headerPanel({ userAgent: "before/1\nprivate text: value" });
+  await save();
+  assert.equal(setCalls.length, 0);
+  assert.match(elements["request-headers-status"].textContent, /User-Agent/);
+  assert.doesNotMatch(elements["request-headers-status"].textContent, /private text/);
+});
+
+test("64 unique headers still accept final case-insensitive overrides, 65 reject the block", async () => {
+  const entries = [["User-Agent", "old"], ...Array.from({ length: 63 }, (_, i) => ["X-" + i, "a"]), ["user-agent", "new"]];
+  for (const extra of [[], [["X-New", "overflow"]]]) {
+    const fields = [...entries, ...extra];
+    const text = fields.map(([name, value]) => name + ": " + value).join("\n");
+    const { elements, save, setCalls } = await headerPanel({ customHeaders: text });
+    await save();
+    assert.equal(setCalls.length, extra.length ? 0 : 1);
+    if (!extra.length) {
+      assert.match(elements["preview-global"].textContent, /User-Agent: new/);
+      assert.doesNotMatch(elements["preview-global"].textContent, /originator/);
+    }
+    for (const input of [text, Object.fromEntries(fields)]) {
+      const headers = parseHeaderInput(input);
+      assert.equal(Object.keys(headers).length, extra.length ? 0 : 64);
+      assert.equal(headers["user-agent"], extra.length ? undefined : "new");
+    }
+  }
+});
+
+test("object and multiline header limits agree at 32 KiB of UTF-8", async () => {
+  const fields = Object.fromEntries(Array.from({ length: 7 }, (_, i) => ["X-" + i, "é".repeat(2048)]));
+  fields["X-7"] = "a".repeat(2048);
+  const prefix = Object.entries(fields).map(([name, value]) => name + ": " + value + "\n").join("") + "X-Pad: ";
+  for (const delta of [0, 1]) {
+    const input = { ...fields, "X-Pad": "a".repeat(32768 - Buffer.byteLength(prefix) + delta) };
+    const { elements, save, setCalls } = await headerPanel({ customHeaders: input });
+    const text = elements["custom-headers"].value;
+    assert.equal(Buffer.byteLength(text), 32768 + delta);
+    await save();
+    assert.equal(setCalls.length, delta ? 0 : 1);
+    assert.deepEqual(parseHeaderInput(text), delta ? {} : input);
+    assert.deepEqual(parseHeaderInput(input), delta ? {} : input);
+  }
 });

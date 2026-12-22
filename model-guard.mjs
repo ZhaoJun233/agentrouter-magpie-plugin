@@ -22,6 +22,8 @@ export function modelSuffix(requested, actual, modelNames = []) {
   // Without a catalog entry the full requested name is the main-name anchor;
   // never guess that its last hyphen-delimited word can be removed.
   const base = main(requestedName) ?? requestedName;
+  const returnedBase = main(returned);
+  if (returnedBase && returnedBase !== base) return null;
   if (returned === base) return "";
   if (!returned.startsWith(base + "-")) return null;
   const suffix = returned.slice(base.length);
@@ -90,7 +92,7 @@ async function readBytes(stream, { signal, maxBytes, timeoutMs }) {
 }
 
 async function snapshotBody(target, init, limits) {
-  const body = init.body !== undefined ? init.body : (target instanceof Request ? target.body : null);
+  const body = init.body ?? (target instanceof Request ? target.body : null);
   if (body == null || typeof body === "string") return body;
   if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
   if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice();
@@ -145,13 +147,48 @@ function hasResponsesItemOutput(item) {
   return false;
 }
 
+const GEMINI_POLICY_FINISH_REASONS = new Set([
+  "SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION",
+  "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION",
+]);
+
+function isPolicyRejection(payload, protocol) {
+  if (protocol === "gemini") {
+    const reason = payload.promptFeedback?.blockReason;
+    return (typeof reason === "string" && reason.length > 0 && reason !== "BLOCK_REASON_UNSPECIFIED") ||
+      (Array.isArray(payload.candidates) && payload.candidates.some(item => GEMINI_POLICY_FINISH_REASONS.has(item?.finishReason)));
+  }
+  if (protocol === "chat") {
+    return Array.isArray(payload.choices) && payload.choices.some(choice => choice?.finish_reason === "content_filter");
+  }
+  return protocol === "responses" && (payload.incomplete_details?.reason === "content_filter" ||
+    payload.response?.incomplete_details?.reason === "content_filter");
+}
+
+// A relay may send a complete value in the final event without any deltas.
+const RESPONSES_FINAL_FIELDS = new Map([
+  ["response.output_text.done", "text"],
+  ["response.reasoning_summary_text.done", "text"],
+  ["response.reasoning_text.done", "text"],
+  ["response.refusal.done", "refusal"],
+  ["response.function_call_arguments.done", "arguments"],
+  ["response.custom_tool_call_input.done", "input"],
+  ["response.mcp_call_arguments.done", "arguments"],
+  ["response.code_interpreter_call_code.done", "code"],
+]);
+
+function hasResponsesFinalOutput(payload, event) {
+  const field = RESPONSES_FINAL_FIELDS.get(payload.type ?? event);
+  return field !== undefined && typeof payload[field] === "string" && payload[field].length > 0;
+}
+
 function inspectPayload(payload, protocol, result, event = "") {
   if (Array.isArray(payload)) {
     for (const entry of payload) inspectPayload(entry, protocol, result, event);
     return;
   }
   if (!payload || typeof payload !== "object") return;
-  const failure = event === "error" || event === "response.failed" || payload.type === "error" ||
+  let failure = event === "error" || event === "response.failed" || payload.type === "error" ||
       payload.type === "response.failed" || payload.error != null || payload.response?.error != null ||
       (protocol === "responses" && payload.status === "failed") ||
       payload.response?.status === "failed";
@@ -163,8 +200,13 @@ function inspectPayload(payload, protocol, result, event = "") {
   if (!failure && typeof payload.type === "string" &&
       ((protocol === "responses" && !payload.type.startsWith("response.")) ||
        (protocol === "anthropic" && !/^(?:message(?:_|$)|content_block_|ping$)/.test(payload.type)))) return;
+  if (isPolicyRejection(payload, protocol)) {
+    failure = true;
+    result.upstreamFailure = true;
+  }
   const hasOutput = protocol === "gemini" ? Array.isArray(payload.candidates) && payload.candidates.some(item => item?.content?.parts?.length > 0)
     : protocol === "responses" ? (typeof payload.delta === "string" && payload.delta.length > 0) ||
+      hasResponsesFinalOutput(payload, event) ||
       (payload.item != null && hasResponsesItemOutput(payload.item)) ||
       (payload.part != null && hasResponsesPartOutput(payload.part)) ||
       (Array.isArray(payload.output) ? payload.output.some(hasResponsesItemOutput) : payload.output != null) ||
@@ -255,8 +297,7 @@ export async function fetchWithModelGuard(target, init = {}, {
   let sending = false;
   try {
     stopped(signal);
-    const headers = new Headers(target instanceof Request ? target.headers : undefined);
-    new Headers(init.headers ?? {}).forEach((value, key) => headers.set(key, value));
+    const headers = new Headers(init.headers ?? (target instanceof Request ? target.headers : undefined));
     // Gemini identifies its model in the URL. Other compressed or non-JSON
     // request bodies have no inspectable requested ID and keep passthrough.
     const encoded = headers.has("content-encoding") && headers.get("content-encoding").toLowerCase() !== "identity";

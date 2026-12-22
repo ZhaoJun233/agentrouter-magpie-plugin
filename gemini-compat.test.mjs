@@ -164,6 +164,51 @@ test("modelsOf handles zero/boolean limits, prototype-key IDs, slash model IDs, 
   assert.equal(_internal.isAnthropicOnlyModel({ id: "deepseek-v4", supported_endpoint_types: ["openai", "anthropic"] }), false);
 });
 
+for (const version of ["v1", "v1beta"]) {
+  test("Gemini " + version + " replays the Request body when init.body is null", async t => {
+    const p = await plugin({});
+    const loader = await p.auth.loader(async () => ({ key: "test-key" }), {});
+    const seen = [];
+    t.mock.method(globalThis, "fetch", async (input, init) => {
+      const wire = new Request(input, init);
+      seen.push([wire.redirect, wire.cache, wire.credentials, await wire.text()]);
+      return Response.json({ modelVersion: seen.length === 1 ? "other" : "fixture" });
+    });
+    const body = '{"contents":["原始正文"]}';
+    const make = () => new Request("https://example.test/" + version + "/models/fixture:generateContent", {
+      method: "POST", redirect: "error", cache: "no-store", credentials: "omit", body,
+    });
+    await loader.fetch(make(), { body: null });
+    await loader.fetch(make(), { redirect: "manual", cache: "reload", body: "override" });
+    assert.deepEqual(seen, [["error", "no-store", "omit", body], ["error", "no-store", "omit", body],
+      ["manual", "reload", "omit", "override"]]);
+  });
+}
+
+test("Gemini rewrites preserve the fetch mode and explicit referrer policy", async t => {
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const request = new Request(input, init);
+    seen.push([request.mode, request.referrer, request.referrerPolicy, await request.text()]);
+    return Response.json({});
+  });
+  for (const modelGuardEnabled of [true, false]) {
+    const p = await plugin({}, { modelGuardEnabled });
+    const loader = await p.auth.loader(async () => ({ key: "test-key" }), {});
+    await loader.fetch(new Request("https://example.test/v1/models/m:generateContent", {
+      method: "POST", body: "{}", mode: "no-cors", referrer: "https://example.test/from", referrerPolicy: "origin",
+    }));
+    assert.deepEqual(seen.at(-1), ["no-cors", "https://example.test/from", "origin", "{}"]);
+  }
+});
+
+test("Gemini direct strings enforce the same UTF-8 byte limit as Request clones", async () => {
+  const init = { method: "POST", body: JSON.stringify({ contents: ["字".repeat(11200000)],
+    generationConfig: { responseSchema: { maxItems: "2" } } }) };
+  const result = await prepareRequest("https://example.test/v1beta/models/m:generateContent", init);
+  assert.ok(result === init);
+});
+
 test("loader.fetch rewrites /v1 Gemini paths to /v1beta across input forms and preserves non-Gemini routes", async t => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
@@ -355,7 +400,7 @@ test("prepareRequest sends Gemini schema integer strings as numbers and leaves d
             steps: { type: "ARRAY", maxItems: "12", minItems: "0", items: { type: "OBJECT", properties: { title: { type: "STRING", maxLength: "80" } } } },
             maxItems: { type: "INTEGER", minimum: "1", maximum: "1.5e2", default: "7" },
             mode: { anyOf: [{ type: "STRING", minLength: " 2 " }, { type: "STRING", enum: ["12"] }] },
-            loose: { type: "STRING", maxLength: "12px", example: { maxItems: "3" } },
+            loose: { type: "STRING", maxLength: "12px", maximum: "9007199254740993", example: { maxItems: "3" } },
           },
           required: ["steps"],
         },

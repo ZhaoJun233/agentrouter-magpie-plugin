@@ -45,6 +45,18 @@ test('dry run reports duplicates and never invokes the host', t => {
   assert.match(output, /仅在文件内去重.*可能覆盖.*授权信息/);
 });
 
+test('a repeated key at the second site counts as a duplicate without lifting the cross-site error', t => {
+  for (const [first, second] of [['org', 'air'], ['air', 'org']]) {
+    const input = ['site,key', first + ',synthetic-one', second + ',synthetic-one', second + ',synthetic-one'].join('\n');
+    const output = run(t, input, ['--apply'], 2);
+    assert.match(output, /第 2 行.*不同站点/);
+    assert.match(output, /第 3 行.*第 2 行站点冲突/);
+    assert.match(output, /第 4 行.*第 3 行重复/);
+    assert.match(output, /格式通过 0 条，重复 1 条，错误 2 条/);
+    assert.match(output, /整批未导入/);
+  }
+});
+
 test('apply fails closed even with a clean file or a repeated import', t => {
   for (const input of ['site,key\norg,synthetic-one', csv, csv]) {
     const output = run(t, input, ['--apply'], 3);

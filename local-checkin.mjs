@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import * as fs from "node:fs/promises";
-import { constants } from "node:fs";
+import { constants, existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -279,7 +279,9 @@ async function main(argv) {
   if (["failed", "ineligible", "paused", "busy"].includes(result?.outcome)) process.exitCode = 2;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Node 20 lacks import.meta.main. Resolve both sides through junctions there.
+if (import.meta.main ?? (process.argv[1] && existsSync(process.argv[1]) &&
+    realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)))) {
   main(process.argv.slice(2)).catch(error => {
     console.error(JSON.stringify({ error: error instanceof LocalError ? error.code : "LOCAL_OPERATION_FAILED" }));
     process.exitCode = 1;

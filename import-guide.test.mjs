@@ -73,6 +73,17 @@ test("CSV handles BOM, quotes, blank lines, duplicates and cross-site conflicts 
   assert.doesNotMatch(report, /synthetic/);
 });
 
+test("CSV keeps the first line for each site when the same key occurs on both", async () => {
+  const { load } = panel();
+  const report = await load("site,key\norg,synthetic-one\nair,synthetic-one\n\nair,synthetic-one\norg,synthetic-one");
+  assert.match(report, /格式通过 0 条.*待处理 4 条/);
+  assert.match(report, /第 2 行.*不同站点/);
+  assert.match(report, /第 3 行.*第 2 行站点冲突/);
+  assert.match(report, /第 5 行.*第 3 行重复/);
+  assert.match(report, /第 6 行.*第 2 行重复/);
+  assert.doesNotMatch(report, /synthetic/);
+});
+
 test("CSV reports malformed columns, unknown sites and invalid keys without rendering file data", async () => {
   const { load } = panel();
   assert.match(await load("org,synthetic"), /首行/);

@@ -478,14 +478,77 @@ test("response inspection timeout cancels a stalled source and never retries", {
   assert.equal(calls.length, 1);
 });
 
+for (const [protocol, url, payload] of [
+  ["Gemini", geminiUrl, { modelVersion: flash, promptFeedback: { blockReason: "SAFETY" } }],
+  ...["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION"]
+    .map(finishReason => ["Gemini " + finishReason, geminiUrl, { modelVersion: flash, candidates: [{ finishReason }] }]),
+  ["Chat", "https://agentrouter.org/v1/chat/completions", {
+    model: flash, choices: [{ message: { content: null }, finish_reason: "content_filter" }],
+  }],
+  ["Responses", responseUrl, { model: flash, status: "incomplete", incomplete_details: { reason: "content_filter" }, output: [] }],
+]) {
+  test(`${protocol} content policy rejection with mismatched model is preserved without retry`, async t => {
+    const { loader, calls } = await load(t, [() => Response.json(payload)]);
+    const res = await loader.fetch(url, { method: "POST", body: JSON.stringify({ model: carbon }) });
+    assert.equal(calls.length, 1);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), payload);
+  });
+}
+
+test("Responses content_filter after wrong model output stops without retry or release", async t => {
+  const wire = event({ type: "response.output_text.delta", delta: "discard me" }) +
+    event({ type: "response.incomplete", response: {
+      model: flash, status: "incomplete", incomplete_details: { reason: "content_filter" },
+    } });
+  const { loader, calls } = await load(t, [() => sse(wire)]);
+  const res = await loader.fetch(responseUrl, { method: "POST", body: JSON.stringify({ model: carbon }) });
+  const result = await assertMismatch(res, carbon, flash, 1);
+  assert.equal(result.error.upstream_failure, true);
+  assert.ok(!JSON.stringify(result).includes("discard me"));
+  assert.equal(calls.length, 1);
+});
+
+test("unblocked Gemini metadata still retries a mismatched model", async t => {
+  const { loader, calls } = await load(t, [
+    () => Response.json({ modelVersion: flash, promptFeedback: { blockReason: "BLOCK_REASON_UNSPECIFIED" }, candidates: [{ finishReason: "STOP" }] }),
+    () => Response.json({ modelVersion: carbon }),
+  ]);
+  const res = await loader.fetch(geminiUrl, { method: "POST", body: "{}" });
+  assert.equal(calls.length, 2);
+  assert.equal((await res.json()).modelVersion, carbon);
+});
+
+const finalFields = [
+  ["response.output_text.done", "text"],
+  ["response.reasoning_summary_text.done", "text"],
+  ["response.reasoning_text.done", "text"],
+  ["response.refusal.done", "refusal"],
+  ["response.function_call_arguments.done", "arguments"],
+  ["response.custom_tool_call_input.done", "input"],
+  ["response.mcp_call_arguments.done", "arguments"],
+  ["response.code_interpreter_call_code.done", "code"],
+];
+
+test("empty Responses final fields preserve a zero-output upstream failure", async t => {
+  const wire = event({ type: "response.created", response: { model: flash, output: [] } }) +
+    finalFields.map(([type, field]) => event({ type, [field]: "" })).join("") +
+    event({ type: "response.failed", response: { status: "failed", error: { code: "invalid_api_key" } } });
+  const { loader, calls } = await load(t, [() => sse(wire)]);
+  const res = await loader.fetch(responseUrl, { method: "POST", body: JSON.stringify({ model: carbon }) });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), wire);
+  assert.equal(calls.length, 1);
+});
+
 for (const failureEvent of ["error", "response.failed"]) {
-  for (const output of ["answer", "tool"]) {
+  for (const [output, field] of [["response.output_text.delta", "delta"], ...finalFields, ["response.output_item.added"]]) {
     test(`mismatching successful metadata and ${output} stay discarded before late ${failureEvent}`, async t => {
       const requested = "gpt-6.1-sol";
       const actual = "gpt-6-astra";
       const privateOutput = "DISCARDED WRONG-MODEL OUTPUT";
-      const content = output === "answer"
-        ? event({ type: "response.output_text.delta", delta: privateOutput }, "response.output_text.delta")
+      const content = field
+        ? event({ type: output, [field]: privateOutput }, output)
         : event({ type: "response.output_item.added", item: { type: "function_call", call_id: "call-wrong-model", name: "example", arguments: JSON.stringify({ privateOutput }) } }, "response.output_item.added");
       const failed = failureEvent === "error"
         ? event({ error: { code: "server_error", message: "fixture failure after wrong output" } }, "error")
@@ -839,6 +902,8 @@ test("modelSuffix resolves main names, Google Gemini namespace, catalog entries,
   assert.equal(modelSuffix("claude-opus-5", "claude-opus-5-thinking", catalog), "-thinking");
   assert.equal(modelSuffix("custom-model-v2", "custom-model-v2-alpha", catalog), "-alpha");
   // Longest matching catalog entry prevents collapsing distinct variants into base models.
+  assert.equal(modelSuffix("gemini-4-carbon", "gemini-4-carbon-preview", catalog), null);
+  assert.equal(modelSuffix("gemini-4-carbon-es", "google/gemini-4-carbon-preview-ps", catalog), null);
   assert.equal(modelSuffix("gemini-4-carbon-preview", "gemini-4-carbon-es", catalog), null);
   assert.equal(modelSuffix("gemini-4-carbon-preview", "gemini-4-carbon-preview-es", catalog), "-es");
   // Without catalog entry, never strip trailing hyphen segments by guessing.

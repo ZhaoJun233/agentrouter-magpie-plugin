@@ -2,7 +2,17 @@
 
 [使用说明](<README.md>) · [优化设计与兼容边界](<docs/OPTIMIZATION.md>)
 
-当前版本为 **0.2.0**。安装后请在 Magpie 中核对实际加载的版本，并单独测试模型调用。
+当前版本为 **0.2.1**。安装后请在 Magpie 中核对实际加载的版本，并单独测试模型调用。
+
+## 0.2.1 — 2026-12-22
+
+[opencode-agentrouter-auth@0.2.1](https://www.npmjs.com/package/opencode-agentrouter-auth/v/0.2.1) · [GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.1) · [升级与回退](docs/OPTIMIZATION.md#11-升级与回退)
+
+- 隔离余额缓存键，旧密码账号使用 scrypt 派生缓存标识。
+- 模型校验保留无输出的内容拒绝，拦截只在终帧出现的错配输出。后缀匹配核对双方目录主名。修复大块 SSE 前导诊断和 JSON 错误码优先级。
+- 修复 Gemini 请求重放、请求选项和正文大小检查。正文改写保留明确清除的请求头、工具数值精度、组合及严格模式约束和 Markdown 代码。显式有损清理识别纯 `{id}` 引用。
+- 统一请求头面板和运行时的值校验、容量与 UA 优先级。CSV 按站点分别记录首次行号。运维脚本原子替换配置，签到 CLI 支持 Windows 目录联接。
+- 余额百分比按原始额度计算，保护并发缓存和滑块冷却。旧密码登录区分站点故障和凭据拒绝。模型发现过滤无效 ID。修复部分 Node 20 环境中检查副本被回收时原流提前取消的问题。
 
 ## 0.2.0 — 2026-12-13
 

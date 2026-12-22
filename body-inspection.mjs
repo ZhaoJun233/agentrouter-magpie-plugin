@@ -1,3 +1,7 @@
+// Some Undici 6 releases register the original tee branch for cancellation
+// when the clone is collected. Keep the clone alive only as long as that branch.
+const inspectedClones = process.versions.undici?.startsWith("6.") ? new WeakMap() : null;
+
 // Inspect a clone without consuming the caller's Request or Response. A null
 // result means inspection was inconclusive; callers must preserve the original.
 export async function readCloneText(source, { maxBytes, timeoutMs, signal }) {
@@ -5,7 +9,9 @@ export async function readCloneText(source, { maxBytes, timeoutMs, signal }) {
       !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || signal?.aborted) return null;
   let reader, timer, abort;
   try {
-    reader = source.clone().body?.getReader();
+    const clone = source.clone();
+    if (inspectedClones && source.body) inspectedClones.set(source.body, clone);
+    reader = clone.body?.getReader();
     if (!reader) return null;
     const stopped = new Promise((_, reject) => {
       abort = () => reject(new Error("Body inspection stopped"));

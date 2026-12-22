@@ -92,22 +92,32 @@
     return Object.hasOwn(PRESET_ALIASES, key) ? PRESET_ALIASES[key] : undefined;
   }
 
-  function formatOptionHeaders(value, fallbackUA) {
+  const originalHeaders = new Map();
+
+  function loadHeaders(field, value, fallbackUA) {
     let text = "";
     if (typeof value === "string") {
-      text = value.trim();
+      text = value;
     } else if (value && typeof value === "object" && !Array.isArray(value)) {
       text = Object.entries(value)
         .filter(([, v]) => v !== undefined)
         .map(([k, v]) => v === null || v === "" ? `${k}:` : `${k}: ${String(v).trim()}`)
         .join("\n");
     }
-    if (typeof fallbackUA === "string" && fallbackUA.trim() && !normalizePreset(fallbackUA)) {
-      const uaLine = `User-Agent: ${fallbackUA.trim()}`;
-      if (!text) return uaLine;
-      if (!/^user-agent\s*:/im.test(text)) return `${text}\n${uaLine}`;
+    const ua = typeof fallbackUA === "string" && !normalizePreset(fallbackUA) ? fallbackUA.trim() : "";
+    if (ua) {
+      const other = text.split(/\r?\n/).filter(line => !/^\s*user-agent\s*:/i.test(line));
+      field.value = [...other, `User-Agent: ${ua}`].join("\n").trim();
+    } else field.value = text;
+    // Runtime limits the original block before applying the separate UA option.
+    originalHeaders.set(field, { text, ua, display: field.value });
+  }
+
+  function valueError(value, field) {
+    if (/[^\x00-\xff]/.test(value)) return `${field} 值包含不支持的字符，请使用 Latin-1 字符。`;
+    if (value.length > MAX_VALUE_LEN || CONTROL_CHARS_RE.test(value)) {
+      return `${field} 值包含控制字符或超过 ${MAX_VALUE_LEN} 字符。`;
     }
-    return text;
   }
 
   function validateHeaderText(rawText, label) {
@@ -134,13 +144,12 @@
       if (RESERVED.has(lower)) {
         return { error: `${label}第 ${i + 1} 行禁止配置保留头 ${name}。` };
       }
-      if (value.length > MAX_VALUE_LEN || CONTROL_CHARS_RE.test(value)) {
-        return { error: `${label}第 ${i + 1} 行的 ${name} 值包含控制字符或超过 ${MAX_VALUE_LEN} 字符。` };
-      }
+      const error = valueError(value, `${label}第 ${i + 1} 行的 ${name}`);
+      if (error) return { error };
       for (const existing of Object.keys(headers)) {
         if (existing.toLowerCase() === lower) delete headers[existing];
       }
-      headers[name] = value;
+      headers[lower === "user-agent" ? "User-Agent" : name] = value;
       if (Object.keys(headers).length > MAX_ENTRIES) {
         return { error: `${label}最多允许 ${MAX_ENTRIES} 条请求头。` };
       }
@@ -173,16 +182,21 @@
     return parts.join(" · ");
   }
 
-  function safeParseForPreview(rawText) {
-    const res = validateHeaderText(rawText, "");
-    return res.headers ?? {};
+  function readHeaders(field, label = "") {
+    const original = originalHeaders.get(field);
+    if (!original || field.value !== original.display) return validateHeaderText(field.value, label);
+    const result = validateHeaderText(original.text, label);
+    if (!original.ua) return result;
+    const error = valueError(original.ua, label + "的 User-Agent");
+    if (error) return { error };
+    return { ...result, ua: original.ua, headers: { ...result.headers, "User-Agent": original.ua } };
   }
 
   function updatePreview() {
     const gPresetKey = headerPreset.value || "codex";
     const gemKey = geminiPreset.value === "inherit" ? gPresetKey : (geminiPreset.value || gPresetKey);
-    const globalParsed = safeParseForPreview(customHeaders.value);
-    const geminiParsed = safeParseForPreview(geminiHeaders.value);
+    const globalParsed = readHeaders(customHeaders).headers ?? {};
+    const geminiParsed = readHeaders(geminiHeaders).headers ?? {};
     const globalMap = mergeCaseInsensitive(PRESETS[gPresetKey] ?? {}, globalParsed);
     const geminiMap = mergeCaseInsensitive(PRESETS[gemKey] ?? {}, { ...globalParsed, ...geminiParsed });
     if (gPresetKey === "codex" && globalMap["User-Agent"] && !/^codex_cli_rs\//i.test(globalMap["User-Agent"]) && !Object.keys(globalParsed).some(k => k.toLowerCase() === "originator")) {
@@ -255,14 +269,14 @@
 
   async function saveSettings() {
     if (!ready || saving) return;
-    const globalCheck = validateHeaderText(customHeaders.value, "全局自定义请求头");
+    const globalCheck = readHeaders(customHeaders, "全局自定义请求头");
     if (globalCheck.error) {
       customHeaders.setAttribute("aria-invalid", "true");
       message(globalCheck.error, true);
       customHeaders.focus();
       return;
     }
-    const geminiCheck = validateHeaderText(geminiHeaders.value, "Gemini 自定义请求头");
+    const geminiCheck = readHeaders(geminiHeaders, "Gemini 自定义请求头");
     if (geminiCheck.error) {
       geminiHeaders.setAttribute("aria-invalid", "true");
       message(geminiCheck.error, true);
@@ -276,15 +290,21 @@
     try {
       const latest = optionObject(await window.magpie.options.get());
       const next = { ...latest };
-      delete next.userAgent;
-      delete next.geminiUserAgent;
-      next.headerPreset = normalizePreset(headerPreset.value) ?? "codex";
+      if (globalCheck.ua) next.userAgent = globalCheck.ua;
+      else delete next.userAgent;
+      if (geminiCheck.ua) next.geminiUserAgent = geminiCheck.ua;
+      else delete next.geminiUserAgent;
+      const preset = normalizePreset(headerPreset.value) ?? "codex";
+      // An implicit Codex default also allows recognized incoming clients.
+      if (preset !== "codex" || normalizePreset(latest.headerPreset) || normalizePreset(latest.userAgent)) {
+        next.headerPreset = preset;
+      }
       next.geminiHeaderPreset = normalizePreset(geminiPreset.value, true) ?? "inherit";
       next.customHeaders = globalCheck.text;
       next.geminiCustomHeaders = geminiCheck.text;
       await window.magpie.options.set(next);
-      customHeaders.value = globalCheck.text;
-      geminiHeaders.value = geminiCheck.text;
+      loadHeaders(customHeaders, next.customHeaders, next.userAgent);
+      loadHeaders(geminiHeaders, next.geminiCustomHeaders, next.geminiUserAgent);
       customHeaders.removeAttribute("aria-invalid");
       geminiHeaders.removeAttribute("aria-invalid");
       message("设置已保存，下一次请求生效。");
@@ -311,8 +331,8 @@
       const options = optionObject(await bridge.options.get());
       headerPreset.value = normalizePreset(options.headerPreset) ?? normalizePreset(options.userAgent) ?? "codex";
       geminiPreset.value = normalizePreset(options.geminiHeaderPreset, true) ?? normalizePreset(options.geminiUserAgent) ?? "inherit";
-      customHeaders.value = formatOptionHeaders(options.customHeaders, options.userAgent);
-      geminiHeaders.value = formatOptionHeaders(options.geminiCustomHeaders, options.geminiUserAgent);
+      loadHeaders(customHeaders, options.customHeaders, options.userAgent);
+      loadHeaders(geminiHeaders, options.geminiCustomHeaders, options.geminiUserAgent);
       ready = true;
       message("修改后点击“保存设置”，下一次请求生效。");
     } catch {
