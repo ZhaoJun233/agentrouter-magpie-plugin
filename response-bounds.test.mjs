@@ -80,6 +80,17 @@ test("moved upstream text is clipped and survives lone surrogates", async () => 
 const enc = new TextEncoder();
 const sse = (body) => new Response(body, { headers: { 'content-type': 'text/event-stream' } });
 
+test('Only complete SSE error frames within the first 64 KiB are diagnosed', async () => {
+  const failure = 'event: error\ndata: {"code":"rate_limit_exceeded"}\n\n';
+  for (const extra of [0, 1]) {
+    const padding = ':'.padEnd(64 * 1024 - failure.length - 2 + extra, ' ') + '\n\n';
+    const bytes = enc.encode(padding + failure + ': trailing data\n\n');
+    const res = await explainResponse(sse(bytes));
+    assert.equal(res.status, extra ? 200 : 429);
+    if (extra) assert.deepEqual(new Uint8Array(await res.arrayBuffer()), bytes);
+  }
+});
+
 test('A prelude over 64 KiB is released byte-for-byte without more reads', async () => {
   const bytes = enc.encode(': ' + 'x'.repeat(65 * 1024) + '\n\n');
   let source;

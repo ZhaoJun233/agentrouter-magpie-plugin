@@ -23,9 +23,16 @@ function inlineCodeRanges(text) {
   const runs = /`+/g;
   let opening;
   while ((opening = runs.exec(text))) {
+    // Only the first tick of an opening run can be escaped. Backslashes
+    // inside a code span are literal, including before its closing run.
+    let start = opening.index;
+    while (start > 0 && text[start - 1] === "\\") start--;
+    const escaped = (opening.index - start) % 2;
+    const width = opening[0].length - escaped;
+    if (!width) continue;
     let closing;
-    while ((closing = runs.exec(text)) && closing[0].length !== opening[0].length) {}
-    ranges.push([opening.index, closing ? runs.lastIndex : text.length]);
+    while ((closing = runs.exec(text)) && closing[0].length !== width) {}
+    ranges.push([opening.index + escaped, closing ? runs.lastIndex : text.length]);
     if (!closing) break;
   }
   return ranges;
@@ -62,7 +69,7 @@ function codePrefix(line) {
 }
 
 function hasContainerFence(text) {
-  return text.split(/\r?\n/).some(line => codePrefix(line).containerFence);
+  return text.split(/\r\n?|\n/).some(line => codePrefix(line).containerFence);
 }
 
 // Keep structural separators with code, but leave indentation on the next
@@ -74,7 +81,7 @@ function codeRangeWithBoundaries(text, start, end) {
     let next = cursor;
     while (text[next] === " " || text[next] === "\t") next++;
     if (text[next] === "\r" && text[next + 1] === "\n") next += 2;
-    else if (text[next] === "\n") next++;
+    else if (text[next] === "\n" || text[next] === "\r") next++;
     else break;
     cursor = next;
   }
@@ -84,28 +91,30 @@ function codeRangeWithBoundaries(text, start, end) {
 function outsideProseCode(text, replace) {
   // Collect ranges against the original text, not sliced suffixes: inline code
   // must not erase indentation, nor may indentation split a multiline code span.
-  const inline = inlineCodeRanges(text);
-  const protectedRanges = [...inline];
+  const protectedRanges = [];
   // A literal rule may contain the marker; protecting only matches that start
   // with it still lets a longer rule consume a marker on a later pass.
   for (const marker of text.matchAll(/\[FILTERED\]/g)) {
     protectedRanges.push([marker.index, marker.index + marker[0].length]);
   }
-  const paragraphs = text.split(/(\r?\n[ \t]*\r?\n)/);
-  let position = 0, inlineIndex = 0;
-  for (let index = 0; index < paragraphs.length; index++) {
-    const paragraph = paragraphs[index];
+  const paragraphs = text.split(/((?:\r?\n|\r(?!\n))[ \t]*(?:\r\n?|\n))/);
+  let position = 0;
+  for (const paragraph of paragraphs) {
+    const inline = inlineCodeRanges(paragraph);
+    for (const [start, end] of inline) protectedRanges.push([position + start, position + end]);
+    let inlineIndex = 0;
     let linePosition = position;
-    for (const line of paragraph.split("\n")) {
-      while (inlineIndex < inline.length && inline[inlineIndex][1] <= linePosition) inlineIndex++;
-      const insideInline = inlineIndex < inline.length && inline[inlineIndex][0] <= linePosition;
+    for (const line of paragraph.split(/\r\n?|\n/)) {
+      while (inlineIndex < inline.length && inline[inlineIndex][1] <= linePosition - position) inlineIndex++;
+      const insideInline = inlineIndex < inline.length && inline[inlineIndex][0] <= linePosition - position;
       if (!insideInline && line.trim() && codePrefix(line).indented) {
         // Preserve both adjoining separators: consuming either can change the
         // next pass's Markdown classification even without touching code bytes.
         protectedRanges.push(codeRangeWithBoundaries(text, position, position + paragraph.length));
         break;
       }
-      linePosition += line.length + 1;
+      linePosition += line.length;
+      linePosition += text.startsWith("\r\n", linePosition) ? 2 : 1;
     }
     position += paragraph.length;
   }
@@ -124,7 +133,7 @@ function outsideProseCode(text, replace) {
 function outsideCode(text, replace) {
   if (hasContainerFence(text)) return text;
   const output = [];
-  const fences = /^ {0,3}(`{3,}|~{3,})([^\n]*)(?:\n|$)/gm;
+  const fences = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r\n?|\n|$)/gm;
   let position = 0, opening = null, match;
   while ((match = fences.exec(text))) {
     if (!opening) {

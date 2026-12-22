@@ -1,6 +1,6 @@
 # AgentRouter 插件（Magpie）
 
-**v0.2.0 已发布** · [opencode-agentrouter-auth@0.2.0](https://www.npmjs.com/package/opencode-agentrouter-auth/v/0.2.0) · [GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.0) · [账号导入向导](#账号导入向导与文件预检) · [升级与回退](docs/OPTIMIZATION.md#11-升级与回退)
+**v0.2.1 已发布** · [opencode-agentrouter-auth@0.2.1](https://www.npmjs.com/package/opencode-agentrouter-auth/v/0.2.1) · [GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.1) · [账号导入向导](#账号导入向导与文件预检) · [升级与回退](docs/OPTIMIZATION.md#11-升级与回退)
 
 给 magpie 接入 AgentRouter [国际站](https://agentrouter.org/)或[国内站](https://ps.air-outer.com/)：支持 API Key、GitHub 与系统访问令牌登录，提供模型调用、余额与用量查询、每日签到、**可自定义请求头**，以及可独立开关的实际模型校验、文字替换、历史内联和 Codex 会话资源清理。
 
@@ -9,7 +9,7 @@
 - [贡献指南](<CONTRIBUTING.md>)：Issue → PR → 自动检查 → 人工审查。
 - [安全政策](<SECURITY.md>)：敏感信息处理与私密漏洞报告。
 - [优化设计与升级指南](<docs/OPTIMIZATION.md>)：问题背景、与参考项目的取舍、兼容边界、升级/回滚与本地验证。
-- [更新日志](<CHANGELOG.md>) 收录 0.2.0 和历史版本的变更记录。
+- [更新日志](<CHANGELOG.md>) 收录 0.2.1 和历史版本的变更记录。
 - [本地签到说明](<LOCAL-CHECKIN.md>)：独立签到工具的使用与安全边界。
 
 **本文目录：**
@@ -52,19 +52,19 @@
 
 ```bash
 # 在有 Node.js / npm 的终端查询目标版本；确认可用后再安装
-npm view opencode-agentrouter-auth@0.2.0 version --registry=https://registry.npmjs.org
+npm view opencode-agentrouter-auth@0.2.1 version --registry=https://registry.npmjs.org
 
 # Docker：查询成功后安装，容器名按你的实际部署修改
-docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.2.0
+docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.2.1
 
 # 或者，本地 / 原生进程部署
-magpie plugin add npm:opencode-agentrouter-auth@0.2.0
+magpie plugin add npm:opencode-agentrouter-auth@0.2.1
 ```
 
 - Docker 与原生进程命令二选一。安装后用 `magpie plugin list --json`（Docker 中在命令前加 `docker exec magpie`）核对插件，再在面板检查 AgentRouter 的插件选项和登录状态。
 - 如果版本查询返回 `E404`，该版本在所查 registry 尚不可用；不要把源码版本号当成 npm 已发布证明，可改用下方源码安装。若仅宿主安装失败，可运行 `magpie plugin registry` 检查它实际使用的 registry；查询命令不会替你修改宿主设置。
 - 已用本地目录安装的用户，继续更新原目录即可；不要直接再添加一份 npm 插件。先备份并确认宿主如何关联插件路径、认证及选项，再决定是否迁移，避免重复注册或丢失原配置。
-- 固定 `@0.2.0` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
+- 固定 `@0.2.1` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
 - 已通过 npm 安装的用户，升级或降级前须确认当前宿主的**单包替换方式以及认证/选项保留行为**；未确认前暂停操作，不直接重复执行 `plugin add`。旧版本也须经 npm 查询确认存在，不能假设仓库旧版本都已发布。[升级/回滚指南](<docs/OPTIMIZATION.md#11-升级与回退>)针对本地包/目录备份，不是已验证的 npm 定点降级流程。
 
 #### Docker 源码安装
@@ -92,7 +92,7 @@ magpie plugin add /path/to/agentrouter-magpie-plugin
 
 ### 2. 登录并绑定账号
 
-以下流程适用于已加载 0.2.0 的 Magpie。已有账号无需重新登录。新账号可从提供商页面添加，也可运行下方命令。
+以下流程适用于已加载 0.2.1 的 Magpie。已有账号无需重新登录。新账号可从提供商页面添加，也可运行下方命令。
 
 ```bash
 docker exec -it magpie magpie plugin login agentrouter
@@ -258,16 +258,16 @@ AgentRouter 模型网关（`/v1/models`、`/v1/responses`、`/v1/messages` 及 G
 ./set-ar-headers.sh ''          # 清空，回到默认
 ```
 
-脚本默认读写 `<magpie 配置目录>/magpie/plugin-auth.json`（Docker 部署常见为 `/opt/magpie/config/magpie/plugin-auth.json`），可用 `AUTH_FILE` 覆盖。
+脚本默认读写 `<magpie 配置目录>/magpie/plugin-auth.json`（Docker 部署常见为 `/opt/magpie/config/magpie/plugin-auth.json`），可用 `AUTH_FILE` 覆盖。脚本在同目录写入临时文件，沿用原文件的属主、属组和权限位，再原子替换。写入或替换失败时保留原文件并停止，不重启容器。请确保目录可写并支持文件替换。
 
 #### 合并优先级与安全限制
 
 - **合并优先级（后者覆盖前者，同名头大小写不敏感合并，空值 `Header-Name:` 显式清除前层头）**：
   `默认 Accept` → `激活预设（Gemini 专用 / 全局）` → `插件 customHeaders` → `模型配置 provider.models[*].headers` → `provider.headers` → `账号 metadata.headers`（及可选 `metadata.headerPreset` / `userAgent` / `geminiHeaderPreset`） → `Gemini 专用覆盖（geminiCustomHeaders / metadata.geminiHeaders，仅 /v1beta）`。
 - **来路保留与防泄漏**：开启 `send-codex-headers` 且未设置自定义预设/`User-Agent` 时，若来路本身是已认可客户端（如 `codex_cli_rs/*`、`claude-cli/*`、`claude-code/*`、`opencode/*`），会保留来路 UA 且不把 Codex `originator` 泄漏给非 Codex 来路；切换到非 Codex 预设或自定义 UA 时也会自动抑制默认 `originator: codex_cli_rs`（除非显式配置 `originator`）。
-- **格式与保留头拦截**：每行一个 `Name: value`，空行与 `#` 开头跳过；单段上限 32 KiB / 64 条 / 单值 2048 字符，控制字符（含 CR/LF）与非法头名会被忽略或拒绝保存。**`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`、`New-Api-User`、`X-Api-Key`、`X-Goog-Api-Key`、`Host`、`Content-Length`、`Transfer-Encoding`、`Connection` 等保留头一律拦截**，不会覆盖插件鉴权逻辑。
+- **格式与保留头拦截**。每行一个 `Name: value`，跳过空行与以 `#` 开头的行。单段上限为 32 KiB UTF-8、64 个不同头名，重名以最后一条为准。对象按面板对应的多行文本计量。超限时面板拒绝保存，运行时忽略整段。单值最多 2048 个 Latin-1 字符，控制字符、超出字符范围的值与非法头名会被忽略或拒绝保存。**`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`、`New-Api-User`、`X-Api-Key`、`X-Goog-Api-Key`、`Host`、`Content-Length`、`Transfer-Encoding`、`Connection` 等保留头一律拦截**，不会覆盖插件鉴权逻辑。
 
-> **踩坑记录**：把浏览器完整 `User-Agent`（如 Mobile Safari）贴进 `headers` 后，`/v1` 会一律返回 `401 unauthorized client detected`，但站点接口（余额、签到）却正常，容易误判为 key 或插件故障。在「自定义请求头」面板点「恢复默认」并保存即可恢复 `codex_cli_rs/0.101.0`。
+> 遇到 `401 unauthorized client detected` 时，先检查并清除账号单独设置的 UA 和预设（包括 Gemini 覆盖），再检查提供商、模型与插件面板。面板的「恢复默认」仅重置插件选项。站点余额、签到正常也可能遇到模型网关拒绝客户端标识。
 
 ### 端点、站点与凭据边界
 
@@ -438,7 +438,7 @@ docker exec magpie magpie provider models agentrouter
 
 当上游报错 `The requested item was created under a different ... OpenAI resource`，说明请求引用了另一个上游资源创建的服务端条目（不是敏感词，也不是换一次 API Key 就能恢复的历史）。
 
-默认开启 `portable-responses`（实现见 [request.mjs](<request.mjs>)）：对 `POST .../responses` 中**带完整内联内容**的普通消息及 function-call / function-call-output 去除用于服务端条目查找的顶层 `id`，有改写时设 `store: false` 并清理旧长度/摘要头。完整 assistant 消息内联时保留 `output_text` 及其空 `annotations` / `logprobs: []`（不会误转为 `input_text`），保留 `phase`、工具 `call_id`、名称、参数、结果及嵌套业务 `id`。
+默认开启 `portable-responses`（实现见 [request.mjs](<request.mjs>)）。对 POST 到 `/responses`、`/responses/compact` 和 `/responses/input_tokens` 的请求，插件移除**带完整内联内容**的普通消息及工具调用、结果的顶层条目 `id`。改写正文会清理旧长度和摘要头。只有主端点在实际内联或有损清理时设置 `store: false`。完整 assistant 消息内联时保留 `output_text` 及其空 `annotations` / `logprobs: []`，保留 `phase`、工具 `call_id`、名称、参数、结果及嵌套业务 `id`。
 
 **无损边界：**
 - **不删** `previous_response_id`、`conversation`、`item_reference`，以及推理与 compaction 条目（含 ID、摘要和加密状态）；`store: false` 不能让加密状态跨资源通用。
@@ -463,7 +463,7 @@ docker exec magpie magpie provider models agentrouter
 3. 词表属于私有配置（已被 Git 忽略且不在 npm 包清单中），建议限制仅运行插件的用户可读写；修改后重新加载插件生效。
 
 **作用范围与边界：**
-- 仅处理 `POST .../responses` 的 `instructions`、字符串 `input` 与普通消息文本片段（Chat/Anthropic 请求须先由 magpie 翻译为 Responses；先于历史内联执行，接受普通 `output_text` 中的空 `logprobs: []`）。
+- 仅处理上述三个 Responses POST 端点的 `instructions`、字符串 `input` 与普通消息文本片段。Chat/Anthropic 请求须先由 magpie 翻译为 Responses。文字替换先于历史内联执行，接受普通 `output_text` 中的空 `logprobs: []`。
 - 按最长字面量优先、非重叠替换为 `[FILTERED]`，默认区分大小写（`caseSensitive: false` 忽略大小写），跳过跨越已有标记或代码块分隔符的匹配。
 - **不改**工具调用参数/结果/schema、业务 ID、模型名、metadata、文件/图片、推理/compaction/加密状态、服务端引用，以及 Markdown 行内代码、围栏代码、含缩进代码的段落、引用/列表容器内的围栏和带引用注释/未知字段的片段。它不是通用 DLP 系统，过滤后也不保证上游不再拒绝。
 - 请求沿用 **4 MiB / 2 秒** 上限（超限或非 JSON 原样透传）；词表上限 **32 KiB / 128 条 / 单条 256 UTF-16 单元 / 总计 8192**。词表存在但格式/读取损坏时，启用状态下拒绝创建 loader 并输出固定提示（不泄露词条）。
@@ -508,7 +508,8 @@ docker exec magpie magpie plugin options word-guard '{
 
 除上述 `modelGuardEnabled` 的整条流模型校验外，[response.mjs](<response.mjs>) 与 [body-inspection.mjs](<body-inspection.mjs>) 对响应错误执行有界前置诊断：
 
-- **JSON 响应**：仅在 HTTP **200 / 400 / 429** 时检查副本，上限 **64 KiB 实际 UTF-8 字节 / 2 秒**（不信任 `Content-Length`）；超限、超时或非 JSON 即放弃诊断并保留原响应。
+- **JSON 响应**仅在 HTTP **200 / 400 / 429** 时检查副本，上限 **64 KiB 实际 UTF-8 字节 / 2 秒**。超限、超时或非 JSON 时保留原响应。
+- **HTTP 401** 单独检查客户端标识，沿用 64 KiB / 2 秒预算。明确的 `unauthorized client detected` 转为 400，并带 `X-Magpie-Sign-In: kept`，其他 401 保持原样。
 - **SSE 响应**：仅观察首个有效内容或未知事件前最多 **64 KiB / 15 秒**的前缀（增量解析兼容混合换行、注释、多行 `data:` 与跨块 UTF-8）；超过边界或进入有效正文后立即透传原始字节，保留取消与背压，不发心跳、不缓存整段回答。
 - **严格错误封套匹配**：只读取 `error`、`response.error`、`event:error` 等明确错误封套中最多四层嵌套的 `message`/`msg`（含 JSON 编码错误），**不扫描成功正文或工具结果**。认证、权限、余额、配额、内容策略等明确业务错误优先，不会被包装为暂时性服务故障。
 
@@ -555,7 +556,7 @@ AgentRouter 前置内容过滤器拒绝文本时返回 HTTP **400**（`code: "co
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
 | 所有模型都无响应，面板 0/7，且**没有任何报错** | 旧版把 `sk-…` 存进了 `metadata.endpoint`，请求打到 `sk-…/v1` | 当前登录流程不询问端点；非 URL 端点会自动回退到 `apiBase`、`modelSite` 或默认值，升级无需重新登录 |
-| `/v1` 一律 `401 unauthorized client detected` | 自定义头里放了浏览器 `User-Agent` 等网关不认的标识 | 在「自定义请求头」面板清掉该头或「恢复默认」（`codex_cli_rs/0.101.0`） |
+| `/v1` 返回 `401 unauthorized client detected` | 自定义头里放了浏览器 `User-Agent` 等网关不认的标识 | 先检查账号级 UA、预设和提供商覆盖，再在「自定义请求头」面板清掉该头或恢复默认 |
 | 某模型 `503 … 无可用渠道` | 面板列的是 models.dev 目录里已下架的模型 | 见「[模型列表从哪来](#模型列表从哪来)」，刷新站点列表并关闭已下架模型 |
 | 模型列表比预期少 | provider 编辑器里只选中了部分模型 | 运行 `magpie provider models agentrouter` 查看 `pickedFrom`，在编辑器里勾选 |
 | 余额显示旧值 | magpie 在读取失败或 WAF 冷却时保留上次成功读数（`asOf`） | 看 `asOf` 时间；这不是刚查到的余额，不影响模型调用 |

@@ -151,6 +151,22 @@ test('A retired model is never advertised back, whichever path lists it', async 
   }
 });
 
+test('model discovery skips invalid IDs and marks a fully invalid list as a fallback', async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const data = [null, {}, { id: 3 }, { id: '  ' }];
+  globalThis.fetch = async () => json({ data });
+  const options = { auth: { key: 'sk-example' } };
+  const fallback = await plugin.provider.models({}, options);
+  assert.equal(fallback[Symbol.for('magpie.fellBack')], true);
+  assert.match(fallback[Symbol.for('magpie.fellBackWhy')], /为空/);
+  assert.deepEqual(Object.keys(fallback), Object.keys(_internal.declaredModels()));
+  data.push({ id: 'gpt-6.2-sol' });
+  const live = await plugin.provider.models({}, options);
+  assert.deepEqual(Object.keys(live), ['gpt-6.2-sol']);
+  assert.equal(live[Symbol.for('magpie.fellBack')], undefined);
+});
+
 test('A content-filter refusal is explained, not left looking like a rate limit', async () => {
   // The vendor's filter answers refused text with 400 content-blocked. Waiting
   // or retrying never clears it, so an agent that reads it as a transient
@@ -291,6 +307,16 @@ test('Cookie-only account reads remaining balance and real consumption', async (
   assert.equal(usage.windows[0].amount, 50);
   assert.equal(usage.windows[0].limit, 200);
   assert.equal(usage.windows[0].used, 25);
+});
+
+test('balance percentages use raw quota units even below one cent', async () => {
+  for (const [quota, used_quota, remaining] of [[0, 1, 0], [2400, 2600, 48], [1, 2, 33.3], [1999, 1, 99.9]]) {
+    const { usage } = await readUsage({ accessToken: 'sample' }, [json({ data: { quota, used_quota } })]);
+    const [window] = usage.windows;
+    assert.equal(window.remaining, remaining);
+    assert.equal(window.used + remaining, 100);
+    assert.equal(window.amount, used_quota === 2600 ? 0.01 : 0);
+  }
 });
 
 test('WAF-blocked balance prefers fast key billing usage and supports stat fallback without key', async () => {
@@ -675,6 +701,59 @@ test('WAF block enters 10-minute cooldown, skips /api/user/self & login, and kee
   assert.match(second.usage.error, /冷却期内暂缓重试/);
   assert.match(second.usage.error, /登录响应未返回有效额度/);
 });
+
+test('password login ignores quota from an HTTP error response', async () => {
+  const { usage } = await readUsage(
+    { metadata: { username: 'example', password: 'sample' } },
+    [json({ success: true, data: { quota: 500000, used_quota: 0 } }, 503)],
+  );
+  assert.equal(usage.balance, undefined);
+  assert.match(usage.error, /HTTP 503/);
+});
+
+test('a failed password fallback preserves the self WAF cooldown', async () => {
+  const p = await AgentRouterAuthPlugin();
+  const auth = { key: 'sk-test', metadata: { accessToken: 'sample', username: 'example', password: 'sample' } };
+  const first = await readUsage(auth, [
+    new Response('<html>challenge</html>'),
+    json({ success: false }, 503),
+    json({ total_usage: 100 }),
+  ], {}, undefined, p);
+  assert.equal(first.usage.balance, undefined);
+  assert.equal(first.usage.signIn, 'kept');
+  assert.match(first.usage.error, /WAF challenge/);
+  const next = await readUsage(auth, [json({ total_usage: 200 })], {}, undefined, p);
+  assert.equal(next.calls.length, 1);
+  assert.ok(next.calls[0].url.endsWith('/dashboard/billing/usage'));
+  assert.match(next.usage.error, /冷却期内暂缓重试/);
+});
+
+for (const firstToFinish of [0, 1]) {
+  test('a newer balance wins over an older WAF response when request ' + (firstToFinish + 1) + ' finishes first', async t => {
+    const p = await AgentRouterAuthPlugin();
+    const getAuth = async () => ({ key: 'sk-test', metadata: { accessToken: 'sample' } });
+    const original = globalThis.fetch;
+    t.after(() => { globalThis.fetch = original; });
+    const pending = [];
+    globalThis.fetch = async url => {
+      if (url.endsWith('/dashboard/billing/usage')) return json({ total_usage: 100 });
+      return new Promise(resolve => pending.push(resolve));
+    };
+    const requests = [p.auth.usage(getAuth, {}), p.auth.usage(getAuth, {})];
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(pending.length, 2);
+    const responses = [new Response('<html>challenge</html>'), json({ data: { quota: 500000, used_quota: 0 } })];
+    for (const i of [firstToFinish, 1 - firstToFinish]) {
+      pending[i](responses[i]);
+      await requests[i];
+    }
+    assert.equal((await requests[0]).signIn, 'kept');
+    assert.equal((await requests[1]).balance, '$1.00');
+    const cached = await readUsage(await getAuth(), [], {}, undefined, p);
+    assert.equal(cached.usage.balance, '$1.00');
+    assert.equal(cached.calls.length, 0);
+  });
+}
 
 test('usage keys are stable only within one cache and preserve credential field boundaries', async () => {
   const cache = _internal.createUsageCache();

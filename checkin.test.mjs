@@ -152,6 +152,34 @@ test("legacy login also reads data.checked_in", async () => {
   assert.equal(result.outcome, "claimed");
 });
 
+test("legacy login treats site errors as failures even with a reward or password message", async () => {
+  const auth = { metadata: { username: "legacy", password: "test-only" } };
+  for (const [status, body] of [
+    [500, { success: false, message: "服务器内部错误" }],
+    [503, { success: true, data: { checked_in: true } }],
+    [500, { success: false, message: "密码错误" }],
+    [401, { success: false, message: "unauthorized client detected" }],
+    [200, { success: false, message: "服务器内部错误" }],
+    [200, { success: false, message: "password login temporarily unavailable" }],
+  ]) {
+    const { result } = await run(auth, [() => Response.json(body, { status })]);
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.signIn, undefined);
+  }
+});
+
+test("legacy login expires only on an explicit credential rejection", async () => {
+  const auth = { metadata: { username: "legacy", password: "test-only" } };
+  for (const [status, message] of [
+    [200, "用户名或密码错误，或用户已被封禁"], [200, "Incorrect password"], [401, "Invalid credentials"],
+    [200, "用户名或密码不对"], [200, "密码不匹配"], [200, "Invalid username/password"], [200, "User has been banned"],
+  ]) {
+    const { result } = await run(auth, [() => Response.json({ success: false, message }, { status })]);
+    assert.equal(result.outcome, "ineligible");
+    assert.equal(result.signIn, "expired");
+  }
+});
+
 test("blank saved GitHub Cookies retain the legacy login fallback", async () => {
   for (const githubCookie of [undefined, null, "", "   ", " \t\r\n "]) {
     const metadata = { username: "legacy", ["pass" + "word"]: "test-only" };

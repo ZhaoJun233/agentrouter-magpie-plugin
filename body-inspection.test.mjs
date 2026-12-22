@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
 import { readCloneText } from "./body-inspection.mjs";
 
 const enc = new TextEncoder();
@@ -54,6 +55,27 @@ test("a quiet clone times out without awaiting its original tee consumer", { tim
   controller.enqueue(enc.encode("after deadline"));
   controller.close();
   assert.equal(await source.text(), "after deadline");
+});
+
+test("collecting an inspected clone cannot cancel the original stream after timeout", () => {
+  const program = `
+    import { readCloneText } from "./body-inspection.mjs";
+    let controller;
+    const source = new Response(new ReadableStream({ start(c) { controller = c; } }));
+    await readCloneText(source, { maxBytes: 64, timeoutMs: 10 });
+    for (let i = 0; i < 3; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+      global.gc();
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    controller.enqueue(new TextEncoder().encode("still readable"));
+    controller.close();
+    console.log(await source.text());
+  `;
+  const result = spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", program],
+    { cwd: new URL(".", import.meta.url), encoding: "utf8", timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "still readable");
 });
 
 test("abort during a pending read preserves the original and abort reason", { timeout: 2000 }, async () => {

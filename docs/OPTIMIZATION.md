@@ -1,12 +1,12 @@
-# 0.2.0 优化与兼容边界
+# 0.2.1 优化与兼容边界
 
-0.2.0 已发布到 npm 和 GitHub。首次使用请查看[账号导入向导](../README.md#账号导入向导与文件预检)。已有账号升级时保留原记录，无需重新添加。
+0.2.1 已发布到 npm 和 GitHub。首次使用请查看[账号导入向导](../README.md#账号导入向导与文件预检)。已有账号升级时保留原记录，无需重新添加。
 
 [登录与凭据边界](#3a-020-登录与凭据边界) · [升级与回退](#11-升级与回退) · [版本验证记录](#12-维护者的原生验证)
 
 [使用说明](<../README.md>) · [版本记录](<../CHANGELOG.md>) · [MIT 许可](<../LICENSE>)
 
-本文说明 **0.1.19** 的 Gemini Native Schema 数值约束归一化（[request.mjs](<../request.mjs>)）与瞬态错误正文防误判 413 `request_too_large` 隔离（[response.mjs](<../response.mjs>)），**0.1.18** 的余额查询成功缓存（5 分钟）与阿里云 WAF 退避冷却（10 分钟）、兼容 Magpie `keepLast` 历史余额保留（`asks again` / `signIn: "kept"`）、站内接口中性请求头与恢复指引，**0.1.17** 的 Antigravity（`agy`）与多客户端请求头预设、Gemini 专用隔离及「自定义请求头」提供商面板，**0.1.16** 的余额查询超时预算与回退优化、401 `unauthorized client detected` 防误标过期与面板首屏稳定化，0.1.15 的控制面与本地文件安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据升级及 `/responses/compact` 与工具 Schema 清理，0.1.14 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.2.0，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
+本文说明 **0.1.19** 的 Gemini Native Schema 数值约束归一化（[request.mjs](<../request.mjs>)）与瞬态错误正文防误判 413 `request_too_large` 隔离（[response.mjs](<../response.mjs>)），**0.1.18** 的余额查询成功缓存（5 分钟）与阿里云 WAF 退避冷却（10 分钟）、兼容 Magpie `keepLast` 历史余额保留（`asks again` / `signIn: "kept"`）、站内接口中性请求头与恢复指引，**0.1.17** 的 Antigravity（`agy`）与多客户端请求头预设、Gemini 专用隔离及「自定义请求头」提供商面板，**0.1.16** 的余额查询超时预算与回退优化、401 `unauthorized client detected` 防误标过期与面板首屏稳定化，0.1.15 的控制面与本地文件安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据升级及 `/responses/compact` 与工具 Schema 清理，0.1.14 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.2.1，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
 
 0.1.19 解决两类线上兼容性问题：（1）Antigravity（`agy`）等客户端按 proto3 JSON 规范将 Gemini Schema 的 `int64` 字段（如 `maxItems`）序列化为字符串（`"12"`），触发 AgentRouter `gemini-4-carbon` 渠道 HTTP 400 `value at properties.steps.maxItems must be a number`。在 [request.mjs](<../request.mjs>) 中为 `POST .../models/*:generateContent` / `:streamGenerateContent` 新增 `normalizeGeminiSchemas()` 与 `prepareGeminiRequest()`（32 MiB / 2s 有界读取 + 快速正则短路），仅将工具声明与 `responseSchema` 中的数值约束关键字（`minItems`/`maxItems`/`minLength`/`maxLength`/`minProperties`/`maxProperties`/`minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`multipleOf` 及 snake_case）转为 JSON 数字，不触碰 `default`/`enum`/`example`/`const` 等数据关键字，也不对 Gemini 正文执行 Responses 过滤或历史内联；（2）当上游 429/500/502/503/504 瞬态错误的原文或 `code` 含有命中 Magpie 宿主 `bodyCapWords` 的短语时，宿主可能误将 503 繁忙改写为 413 `request_too_large`，诱发 Codex 误触发上下文压缩循环。在 [response.mjs](<../response.mjs>) 的 `transientFailureResponse()` 中镜像 `BODY_CAP_WORDS`，将命中时的截断（256 字符）URL 编码原文移入响应头 `x-agentrouter-upstream-error`，保持原始瞬态状态码与排障信息。已在 `wap-vps` 完成 `0.1.19-dev.1` 生产试部署复审。
 
@@ -157,7 +157,7 @@ GitHub Cookie 是可选签到续期的高权限会话，不随升级自动采集
 | 关 | 开 | 只过滤获准正文；不删除消息 ID，不转换条目类型 |
 | 关 | 关 | 不做这两项正文变换，原始正文透传 |
 
-关闭三个正文开关才停用全部请求正文变换：认证/客户端请求头处理与响应诊断仍存在，不是整个插件的旁路开关。没有实际清理、替换或内联变化时，保留原始请求正文，不为了格式化 JSON 而重写。真正执行清理或历史内联时才设置 `store:false`；仅过滤正文不会附带修改该值。
+关闭三个正文开关会停用 Responses 正文变换。Gemini Schema 数值归一化、认证、客户端请求头与响应诊断独立工作。没有实际变化时保留原始正文。只有 `/responses` 主端点在执行有损清理或历史内联时设置 `store:false`。仅过滤正文、清理工具参数或调用子端点都保留原有 `store` 设置。
 
 本地规则从插件安装目录的 `content-filter.local.json` 加载，格式见 [示例配置](<../content-filter.example.json>)。以下仅是虚构字面量，不代表厂商拦截词：
 
@@ -167,17 +167,21 @@ GitHub Cookie 是可选签到续期的高权限会话，不随升级自动采集
 
 规则按最长字面量优先、非重叠替换为 `[FILTERED]`，不是正则，也不自动添加单词边界。缺少文件或空词表表示不启用替换；已经配置但无法读取、格式无效或超限时会报告配置错误，**不会静默忽略坏配置后发送请求**。加载中的规则是快照，修改后须重新加载插件。私有词表不要提交到 Git、示例文件、日志或命令行。
 
-## 5. 三个读取预算不能混为一谈
+## 5. 请求改写与响应诊断的读取预算
 
 | 检查对象 | 字节上限 | 等待上限 | 范围与退出方式 |
 | --- | --- | --- | --- |
-| 请求正文改写 | **4 MiB** | **2 秒**，用于 Request 副本读取 | `POST .../responses` 的 JSON 请求；超限或无法可靠读取就不改写 |
+| Responses 正文改写 | **4 MiB** | **2 秒**，用于 Request 副本读取 | POST 到 `/responses`、`/responses/compact` 和 `/responses/input_tokens` 的 JSON 请求 |
+| Gemini Schema 归一化 | **32 MiB** | **2 秒**，用于 Request 副本读取 | POST 到 `generateContent` 和 `streamGenerateContent` 的 JSON 请求 |
+| 客户端标识检查 | **64 KiB** | **2 秒** | HTTP 401 仅在明确识别 `unauthorized client detected` 时转为 400 并保留登录状态 |
 | JSON 响应诊断 | **64 KiB** | **2 秒** | 仅 HTTP **200 / 400 / 429**；200 还须声明 JSON 内容类型；解析不成立则保留原响应 |
 | SSE 前导诊断 | **64 KiB** | **15 秒** | 仅 HTTP 200 的 `text/event-stream`，并且尚未放行有效内容或未知事件 |
 
 1 MiB = 1,048,576 字节，1 KiB = 1,024 字节。预算依据实际读取的 UTF-8 字节，不依赖 `Content-Length` 是否存在或准确；已提供的字符串请求体也要通过字节上限检查。
 
-请求中的压缩正文、非 JSON、其他端点（包括 `/responses/compact`）和不支持的正文形态不改写。Request/JSON Response 副本遇到超限、超时、取消、解码或读取失败时放弃检查；定时器和监听器会清理，不等待可能受原始消费者阻塞的 tee 分支取消。
+压缩正文、非 JSON、其他端点和不支持的正文形态不改写。Request/JSON Response 副本遇到超限、超时、取消、解码或读取失败时放弃检查，清理定时器和监听器。取消副本时不等待原始消费者。
+
+改写时保留无关字段的数值精度。运行时缺少 `JSON.rawJSON` 且重新序列化会改变数值时，跳过整次正文改写，包括文字替换、有损清理和内联。工具参数的 `required` 清理跳过严格模式、组合 Schema 和引用，避免误删其他位置声明的字段。
 
 这些是**诊断预算，不是整段响应大小、总请求时长或进程内存上限**。正常长回复仍可继续流动；上游一次交付的数据块可能已大于预算，插件不能阻止运行时分配该块。底层网络/流读取错误也不会被伪造成成功数据。
 
@@ -252,7 +256,7 @@ GitHub Cookie 是可选签到续期的高权限会话，不随升级自动采集
 
 以下保留规则适用于无损内联和默认关闭的有损清理状态：
 
-- 不删除 `previous_response_id`、`conversation` 或 `item_reference`；存在这些服务端历史引用时不执行 ID 内联改写。
+- 保留 `previous_response_id`、`conversation`、`item_reference` 和纯 `{id}` 引用。存在这些引用时不执行无损内联。显式开启有损清理时，纯 `{id}` 与 `item_reference` 都会从发送副本移除，清空输入则停止发送。
 - 不删改 reasoning、`encrypted_content`、compaction、摘要或未知条目；`store:false` 不会让加密状态跨资源可移植。
 - 非空引用注释、未知消息字段、文件/图像/容器等资源引用不做递归“清理”。
 - 不内置“失败后删历史再发一次”路径，不默认硬拒绝不透明历史，也不会从其他资源偷偷获取缺失上下文。
@@ -298,9 +302,9 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
 
 ## 11. 升级与回退
 
-[GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.0) 提供与 npm 一致的 `opencode-agentrouter-auth-0.2.0.tgz` 和 `SHA256SUMS`。离线升级时请下载这两个附件，在下载目录运行 `sha256sum -c SHA256SUMS`，或用 PowerShell 的 `Get-FileHash .\opencode-agentrouter-auth-0.2.0.tgz -Algorithm SHA256` 与校验文件比对。校验值只适用于该 `.tgz` 附件。
+[GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.1) 提供与 npm 一致的 `opencode-agentrouter-auth-0.2.1.tgz` 和 `SHA256SUMS`。离线升级时请下载这两个附件，在下载目录运行 `sha256sum -c SHA256SUMS`，或用 PowerShell 的 `Get-FileHash .\opencode-agentrouter-auth-0.2.1.tgz -Algorithm SHA256` 与校验文件比对。校验值只适用于该 `.tgz` 附件。
 
-1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.2.0 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
+1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.2.1 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
 2. 在受保护的位置备份当前插件版本、私有词表及宿主管理的配置；不要将凭据备份加入公开仓库。
 3. 使用已核验的完整本地包或完整插件目录升级，不能只覆盖入口文件。0.2.0 增加 `import-accounts.mjs`、`ui/import-guide.{html,js,css}`、`ui/import-format.js` 和 `ui/package.json`。[body-inspection.mjs](<../body-inspection.mjs>) 与 0.1.10 新增的 [session-repair.mjs](<../session-repair.mjs>) 是运行时必需模块；0.1.13 起必需 [model-guard.mjs](<../model-guard.mjs>) 及 `ui/` 面板文件，0.1.14 起还必需 [model-notice.mjs](<../model-notice.mjs>)，0.1.17 起还必需 [headers.mjs](<../headers.mjs>) 及 `ui/request-headers.{html,js,css}`，漏带会导致加载或面板失败。
 4. 无需迁移认证字段或环境变量；升级前后核对旧 key、site 和其他设置不变，不必重新登录。新增有损开关默认关闭，旧开关值不改写。重新加载插件，让运行中的 loader 使用新源码与规则快照。先确认独立开关组合符合自己的使用意图。

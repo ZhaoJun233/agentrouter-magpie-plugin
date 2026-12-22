@@ -9,7 +9,7 @@ const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n
 const fail = frame('error', cap);
 const created = frame('response.created', { type: 'response.created', response: { output: [] } });
 const sse = (body, extra = {}) => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream', ...extra } });
-async function load(response, auth = {}, options) {
+async function load(response, auth = {}, options, body = '{}') {
   const old = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async () => {
@@ -19,9 +19,34 @@ async function load(response, auth = {}, options) {
   try {
     const p = await AgentRouterAuthPlugin(undefined, options);
     const l = await p.auth.loader(async () => ({ key: 'sk-example', ...auth }), {});
-    return await l.fetch('https://example.invalid/v1/responses', { method: 'POST', body: '{}' });
+    return await l.fetch('https://example.invalid/v1/responses', { method: 'POST', body });
   } finally { globalThis.fetch = old; }
 }
+
+test('A large SSE tail never hides an early error when the model guard joins chunks', async () => {
+  for (const modelGuardEnabled of [true, false]) {
+    const body = new ReadableStream({ start(c) {
+      c.enqueue(encoder.encode(frame('error', { error: { code: 'rate_limit_exceeded' } })));
+      c.enqueue(encoder.encode(': ' + 'x'.repeat(64 * 1024) + '\n\n'));
+      c.close();
+    } });
+    const res = await load(sse(body), {}, { modelGuardEnabled }, JSON.stringify({ model: 'gpt-6-astra' }));
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get('retry-after'), '10');
+  }
+});
+
+test('Transient type is a fallback only when code is absent or null', async () => {
+  for (const code of ['invalid_request_error', '', null, undefined]) {
+    const error = { code, type: 'server_error', message: 'fixture' };
+    const json = await load(Response.json({ error }, { status: 400 }));
+    const stream = await load(sse(frame('error', { error })));
+    assert.equal(json.status, code == null ? 500 : 400);
+    assert.equal(stream.status, code == null ? 500 : 200);
+  }
+  const numeric = await load(Response.json({ error: { status: 502, code: 'server_error', type: 'high_demand' } }));
+  assert.equal(numeric.status, 502);
+});
 
 test('Whitelisted numeric upstream statuses in explicit errors replace false HTTP200 success', async () => {
   for (const status of [429, 500, 502, 503, 504]) {

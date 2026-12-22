@@ -12,7 +12,7 @@
   // The local duplicate index never leaves the parser.
   function inspect(text, mode) {
     const result = [];
-    const seen = new Map();
+    const seen = { org: new Map(), air: new Map() };
     let header = mode === "csv";
     const lines = text.split(/\r\n?|\n/);
     for (let i = 0; i < lines.length; i++) {
@@ -31,13 +31,19 @@
       else if (!label) row.issue = "站点应为 org 或 air";
       else if (!key || /[^\x21-\x7e]|[,*"<>]|\.\.\./.test(key) || /^(agentrouter|your_api_key)$/i.test(key)) {
         row.issue = "请检查模型 Key 格式";
-      } else if (seen.has(key)) {
-        const first = seen.get(key);
-        row.duplicate = first.site === site;
-        if (!row.duplicate) first.issue = "同一 Key 出现在不同站点，请核对";
-        row.issue = row.duplicate ? `与第 ${first.line} 行重复` : `与第 ${first.line} 行站点冲突`;
       } else {
-        seen.set(key, row);
+        const first = seen[site].get(key);
+        if (first) {
+          row.duplicate = true;
+          row.issue = `与第 ${first.line} 行重复`;
+        } else {
+          const other = seen[site === "org" ? "air" : "org"].get(key);
+          if (other) {
+            other.issue = "同一 Key 出现在不同站点，请核对";
+            row.issue = `与第 ${other.line} 行站点冲突`;
+          }
+          seen[site].set(key, row);
+        }
       }
       result.push(row);
     }

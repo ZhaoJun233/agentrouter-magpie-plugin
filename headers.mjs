@@ -104,7 +104,8 @@ export function normalizeHeaderPreset(value, { allowInherit = false } = {}) {
 function isValidHeaderValue(value, allowEmpty) {
   if (value === "") return allowEmpty;
   if (value.length > MAX_HEADER_VALUE_LENGTH) return false;
-  return !CONTROL_CHARS_RE.test(value);
+  // Fetch accepts ByteString values only.
+  return !CONTROL_CHARS_RE.test(value) && !/[^\x00-\xff]/.test(value);
 }
 
 function setCaseInsensitive(out, name, value) {
@@ -132,7 +133,7 @@ export function parseHeaders(text, { allowEmpty = false } = {}) {
     if (!HEADER_NAME_RE.test(name)) continue;
     if (!isValidHeaderValue(value, allowEmpty)) continue;
     setCaseInsensitive(out, name, value);
-    if (Object.keys(out).length >= MAX_CUSTOM_HEADER_ENTRIES) break;
+    if (Object.keys(out).length > MAX_CUSTOM_HEADER_ENTRIES) return {};
   }
   return out;
 }
@@ -145,6 +146,7 @@ export function parseHeaderInput(input, { allowEmpty = false } = {}) {
     return {};
   }
   const out = {};
+  let bytes = 0;
   for (const [rawName, rawValue] of Object.entries(input)) {
     const name = String(rawName ?? "").trim();
     if (!HEADER_NAME_RE.test(name)) continue;
@@ -157,9 +159,13 @@ export function parseHeaderInput(input, { allowEmpty = false } = {}) {
     } else {
       continue;
     }
+    // Count the panel's UTF-8 representation, including LF between entries.
+    const line = rawName + (rawValue === null || rawValue === "" ? ":" : ": " + value);
+    bytes += (bytes ? 1 : 0) + encoder.encode(line).byteLength;
+    if (bytes > MAX_CUSTOM_HEADERS_BYTES) return {};
     if (!isValidHeaderValue(value, allowEmpty)) continue;
     setCaseInsensitive(out, name, value);
-    if (Object.keys(out).length >= MAX_CUSTOM_HEADER_ENTRIES) break;
+    if (Object.keys(out).length > MAX_CUSTOM_HEADER_ENTRIES) return {};
   }
   return out;
 }

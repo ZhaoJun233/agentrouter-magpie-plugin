@@ -3,7 +3,36 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { initialize, runOnce, status } from "./local-checkin.mjs";
+
+test("CLI runs through directory aliases and stays silent on import", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ar-cli-"));
+  const real = path.join(root, "real");
+  const alias = path.join(root, "alias");
+  try {
+    await fs.mkdir(real);
+    for (const name of ["local-checkin.mjs", "windows-acl.mjs"]) {
+      await fs.copyFile(new URL(name, import.meta.url), path.join(real, name));
+    }
+    await fs.symlink(real, alias, "junction");
+    const run = (...args) => spawnSync(process.execPath, args, { cwd: root, encoding: "utf8" });
+    for (const cwd of [real, alias]) {
+      const cli = path.join(cwd, "local-checkin.mjs");
+      const help = run(cli, "--help");
+      assert.equal(help.status, 0, help.stderr);
+      assert.match(help.stdout, /Usage: node local-checkin/);
+      const invalid = run(cli, "invalid");
+      assert.equal(invalid.status, 1);
+      assert.equal(JSON.parse(invalid.stderr).error, "INVALID_ARGUMENTS");
+    }
+    const loaded = run("--input-type=module", "-e", 'import "./alias/local-checkin.mjs"');
+    assert.equal(loaded.status, 0, loaded.stderr);
+    assert.equal(loaded.stdout, "");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 for (const scenario of [
   { name: "server confirms a new reward", marker: true, outcome: "claimed", paused: false },
@@ -60,7 +89,7 @@ for (const scenario of [
       assert.doesNotMatch(persisted, /offline-test-only|offline-code|fresh-site-state/);
     } finally {
       globalThis.fetch = previousFetch;
-      assert.equal(path.dirname(home), os.tmpdir());
+      assert.equal(path.resolve(path.dirname(home)), path.resolve(os.tmpdir()));
       await fs.rm(home, { recursive: true, force: true });
     }
   });

@@ -334,13 +334,15 @@ function resolveGeminiTarget(input, init) {
   const { url: rewritten, isGemini } = inspectGeminiUrl(rawUrl);
   if (rewritten === rawUrl) return { target: input, isGemini };
   if (!(input instanceof Request)) return { target: rewritten, isGemini };
-  const hasInitBody = init != null && init.body !== undefined;
-  const method = (init?.method ?? input.method ?? "GET").toUpperCase();
-  const useInputBody = !hasInitBody && input.body != null && method !== "GET" && method !== "HEAD";
+  const useInputBody = init?.body == null && input.body != null;
   return {
     target: new Request(rewritten, {
       method: input.method,
       headers: input.headers,
+      cache: input.cache,
+      credentials: input.credentials,
+      redirect: input.redirect,
+      integrity: input.integrity,
       ...(useInputBody ? { body: input.body, duplex: "half" } : {}),
       signal: input.signal,
     }),
@@ -903,13 +905,16 @@ async function signIn(provider, auth, { signal, timeoutMs = REQUEST_TIMEOUT } = 
     if (/^\s*<(?:!doctype|html)/i.test(String(text))) return { ok: false, why: "blocked", blocked: true };
     return { ok: false, why: `HTTP ${res.status}` };
   }
-  if (json.success === false) {
+  if (!res.ok || json.success === false) {
     const msg = String(json.message ?? json.msg ?? "");
-    // The site words a wrong password and a banned account the same way, so
-    // this is "the site refused these credentials", which is the account's
-    // to fix. Classify internally without echoing site text into public results.
-    if (/密码|password|封禁|banned|错误/i.test(msg)) return { ok: false, why: "bad-password" };
-    return { ok: false, why: "refused" };
+    // A site failure must never expire credentials or grant a reward.
+    const rejected = /密码(?:错误|不正确|不对|不匹配|有误|无效)|(?:账号|账户|用户)(?:已)?(?:被)?封禁/.test(msg)
+      || /\b(?:invalid|wrong|incorrect) (?:username(?: or |\/))?(?:password|credentials)\b/i.test(msg)
+      || /\b(?:password (?:is )?(?:wrong|incorrect|invalid|rejected)|(?:account|user) (?:is |has been )?banned)\b/i.test(msg);
+    if (json.success === false && (res.ok || [400, 401, 403].includes(res.status)) && rejected) {
+      return { ok: false, why: "bad-password" };
+    }
+    return { ok: false, why: res.ok ? "refused" : `HTTP ${res.status}` };
   }
   const d = json.data ?? {};
   const quota = quotaNumber(d.quota);
@@ -966,6 +971,7 @@ async function balance(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT,
   // captcha, and a missing password means the token route's failure is the
   // real one.
   if (viaLogin.why === "bad-password") return { ok: false, why: "expired", expired: true };
+  if (viaToken.blocked) return viaToken;
   if (viaLogin.why !== "no-password") return viaLogin;
   return viaToken;
 }
@@ -1082,6 +1088,7 @@ function createUsageCache({
   maxEntries = USAGE_CACHE_MAX_ENTRIES,
 } = {}) {
   const entries = new Map();
+  const probes = new Map();
   // Keep credential fingerprints local to the lifetime of this cache.
   const secret = randomBytes(32);
   const limit = Number.isFinite(maxEntries) && maxEntries >= 1 ? Math.floor(maxEntries) : USAGE_CACHE_MAX_ENTRIES;
@@ -1118,6 +1125,19 @@ function createUsageCache({
         return null;
       }
       return entry;
+    },
+    // Overlapping probes may finish out of order. Only newer decisions can supersede a write.
+    beginProbe(key) {
+      const group = probes.get(key) ?? { pending: 0, issued: 0, written: 0 };
+      probes.set(key, group);
+      group.pending++;
+      const order = ++group.issued;
+      return commit => {
+        if (--group.pending === 0) probes.delete(key);
+        if (!commit || order < group.written) return false;
+        group.written = order;
+        return true;
+      };
     },
     setBalance(key, usage) {
       if (!key) return;
@@ -1165,16 +1185,24 @@ async function usageOf(getAuth, provider, options = {}) {
     return cloneUsageResult(cached.usage);
   }
   const budgetSignal = composeSignal(USAGE_BUDGET_TIMEOUT, outerSignal);
-  const b = cached?.kind === "waf"
-    ? { ok: false, why: "blocked", blocked: true, loginNoQuota: cached.loginNoQuota, fromCooldown: true }
-    : await balance(provider, auth, { signal: budgetSignal, timeoutMs: USAGE_STEP_TIMEOUT, routeOpts });
+  let b, canWrite;
+  if (cached?.kind === "waf") {
+    b = { ok: false, why: "blocked", blocked: true, loginNoQuota: cached.loginNoQuota, fromCooldown: true };
+  } else {
+    const finish = cacheKey && usageCache.beginProbe(cacheKey);
+    try {
+      b = await balance(provider, auth, { signal: budgetSignal, timeoutMs: USAGE_STEP_TIMEOUT, routeOpts });
+    } finally {
+      canWrite = finish?.(!outerSignal?.aborted && (b?.ok || b?.expired || b?.blocked));
+    }
+  }
   if (outerSignal?.aborted) {
     return { error: "AgentRouter：余额查询已取消", windows: [] };
   }
   if (!b.ok) {
-    if (cacheKey) {
+    if (canWrite) {
       if (b.expired) usageCache.delete(cacheKey);
-      if (b.blocked && !b.fromCooldown) usageCache.setWaf(cacheKey, { loginNoQuota: Boolean(b.loginNoQuota) });
+      if (b.blocked) usageCache.setWaf(cacheKey, { loginNoQuota: Boolean(b.loginNoQuota) });
     }
     const spend = await spendOf(provider, auth, { signal: budgetSignal, routeOpts });
     if (outerSignal?.aborted) {
@@ -1237,8 +1265,7 @@ async function usageOf(getAuth, provider, options = {}) {
   const left = dollars(bal.quota);
   const spent = dollars(bal.used);
   const whole = dollars(bal.total);
-  const usedPct = whole > 0 ? Math.min(100, Math.max(0, (spent / whole) * 100)) : 0;
-  const remainingPct = Math.max(0, 100 - usedPct);
+  const usedTenths = bal.total > 0 ? Math.round(Math.min(1, Math.max(0, bal.used / bal.total)) * 1000) : 0;
 
   const result = {
     plan: bal.name || undefined,
@@ -1246,8 +1273,8 @@ async function usageOf(getAuth, provider, options = {}) {
     windows: [
       {
         name: "Balance",
-        used: Math.round(usedPct * 10) / 10,
-        remaining: Math.round(remainingPct * 10) / 10,
+        used: usedTenths / 10,
+        remaining: (1000 - usedTenths) / 10,
         amount: spent,
         limit: whole,
         unit: "usd",
@@ -1255,7 +1282,7 @@ async function usageOf(getAuth, provider, options = {}) {
       },
     ],
   };
-  if (cacheKey) usageCache.setBalance(cacheKey, result);
+  if (canWrite) usageCache.setBalance(cacheKey, result);
   return cloneUsageResult(result);
 }
 
@@ -1444,7 +1471,7 @@ async function liveModelList(provider, auth, routeOpts, signal) {
     return { error: `HTTP ${res.status}`, status: res.status };
   }
   if (!Array.isArray(json?.data) || json.error || json.success === false) return { error: "模型列表格式无效" };
-  return { v1Base, data: json.data };
+  return { v1Base, data: json.data.filter(m => typeof m?.id === "string" && m.id.trim()) };
 }
 
 async function checkedKeySignIn(inputs, routeOpts, signal) {
@@ -1462,7 +1489,7 @@ async function checkedKeySignIn(inputs, routeOpts, signal) {
     if (status === 401 || status === 403) return fail(`${error}，请核对站点、模型 API Key 和访问权限。`);
     if (status === 429) return fail("站点限流，请稍后重试。");
     if (error) return fail(`无法读取模型列表（${error}）。`);
-    if (!data.some(m => typeof m?.id === "string" && m.id.trim())) return fail("未找到可用模型，请检查 Key 的模型权限。");
+    if (!data.length) return fail("未找到可用模型，请检查 Key 的模型权限。");
     return { type: "success", key: auth.key, metadata: auth.metadata };
   } catch {
     if (signal?.aborted) return fail("已取消检查。");
@@ -1485,7 +1512,6 @@ async function modelsOf(provider, { auth, signal, routeOpts } = {}) {
     const v1betaBase = toGeminiBase(v1Base);
     const out = {};
     for (const m of data) {
-      if (!m?.id) continue;
       const name = m.name ?? m.display_name;
       const endpoints = m.supported_endpoint_types?.length ? { endpoints: m.supported_endpoint_types } : {};
       const limitOf = (defaults) => {
@@ -1749,6 +1775,12 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
               if (isAnthropicMessagesUrl(targetUrl)) h.set("x-api-key", key);
             }
             const requestInit = { ...init, headers: h };
+            if (input instanceof Request && input !== target) {
+              // Fetch rejects no-cors and keepalive on an intermediate stream.
+              for (const field of ["mode", "keepalive", "referrer", "referrerPolicy"]) {
+                if (requestInit[field] === undefined) requestInit[field] = input[field];
+              }
+            }
             let prepared;
             try {
               prepared = await prepareRequest(target, requestInit, {
@@ -1761,6 +1793,10 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
               return Response.json({ error: {
                 type: "invalid_request_error", code: error.code, message: error.message,
               } }, { status: 400 });
+            }
+            if (!modelGuardEnabled() && target !== input && target instanceof Request &&
+                prepared.mode === "no-cors" && prepared.body == null && target.body) {
+              prepared.body = await target.blob();
             }
             const guarded = await fetchWithModelGuard(target, prepared, {
               enabled: modelGuardEnabled(), maxAttempts: options?.maxModelAttempts,
