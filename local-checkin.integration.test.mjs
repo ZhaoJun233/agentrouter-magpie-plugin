@@ -39,6 +39,7 @@ for (const scenario of [
   { name: "no new reward is not reported as claimed", marker: false, outcome: "done", paused: false },
   { name: "missing reward marker pauses local automation", outcome: "failed", paused: true },
   { name: "GitHub HTML pauses without browser fallback", html: true, outcome: "ineligible", paused: true },
+  { name: "site captcha stops before GitHub", captcha: true, outcome: "captcha", paused: true },
 ]) {
   test("local default hook: " + scenario.name, async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "ar-local-integration-"));
@@ -64,6 +65,7 @@ for (const scenario of [
         assert.equal(url.origin, "https://agentrouter.org");
         assert.ok(!String(headers.get("cookie")).includes("offline-test-only"));
         if (url.pathname === "/api/status") {
+          if (scenario.captcha) return new Response("<html>滑动验证码</html>");
           assert.equal(headers.has("cookie"), false);
           return Response.json({ success: true, data: { github_oauth: true, github_client_id: "test-client" } });
         }
@@ -81,7 +83,7 @@ for (const scenario of [
       const state = await status(home);
       assert.equal(state.paused, scenario.paused);
       const count = calls.length;
-      assert.equal(count, scenario.html ? 3 : 4);
+      assert.equal(count, scenario.captcha ? 1 : scenario.html ? 3 : 4);
       const second = await runOnce(home, { now });
       assert.equal(second.outcome, scenario.paused ? "paused" : "skipped");
       assert.equal(calls.length, count);

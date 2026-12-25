@@ -210,7 +210,7 @@ test("24-hour gate survives a fresh process and opens exactly at the boundary", 
   assert.equal((await json(home)).nextAttemptAt, NOW + 2 * DAY);
 });
 
-for (const kind of ["failed", "ineligible", "unknown", "throw"]) {
+for (const kind of ["failed", "ineligible", "captcha", "unknown", "throw"]) {
   test(kind + " pauses future attempts until an explicit network-free resume", async t => {
     const {home} = await fixture(t);
     let calls = 0;
@@ -219,13 +219,14 @@ for (const kind of ["failed", "ineligible", "unknown", "throw"]) {
       if (kind === "throw") throw new Error(SECRET + " " + COOKIE);
       return {outcome: kind, message: SECRET + " " + COOKIE};
     };
-    const outcome = kind === "ineligible" ? "ineligible" : "failed";
+    const outcome = ["ineligible", "captcha"].includes(kind) ? kind : "failed";
     assertResult(await runOnce(home, {now: () => NOW, checkin}), outcome);
     const state = await json(home);
     assert.equal(state.lastAttemptAt, NOW);
     assert.equal(state.nextAttemptAt, NOW + DAY);
     assert.equal(state.paused, true);
-    assert.equal(state.lastOutcome, outcome);
+    assert.equal(state.lastOutcome, outcome === "captcha" ? "failed" : outcome);
+    assert.equal((await status(home)).lastOutcome, outcome);
     assertSanitized(state);
     await assertAbsent(join(home, "run.lock"));
     assertResult(await runOnce(home, {now: () => NOW + 10 * DAY, checkin}), "paused");
@@ -264,6 +265,20 @@ for (const [label, response] of [
 }
 
 const validState = {version: 1, identity: "org:42", nextAttemptAt: NOW - 1, lastAttemptAt: NOW - DAY - 1, paused: false, lastOutcome: "claimed"};
+test("resume rewrites an early 0.2.2 captcha state for 0.2.1 and preserves its gate", async t => {
+  const {home} = await fixture(t);
+  await writeFile(join(home, "state.json"), JSON.stringify({...validState, paused: true, lastOutcome: "captcha"}));
+  assert.equal((await status(home)).lastOutcome, "captcha");
+  await resume(home);
+  const saved = await json(home);
+  assert.equal(saved.version, 1);
+  assert.equal(saved.lastOutcome, "failed");
+  assert.equal(saved.nextAttemptAt, validState.nextAttemptAt);
+  assert.equal((await status(home)).lastOutcome, "captcha");
+  assertResult(await runOnce(home, {now: () => NOW - 2}), "skipped");
+  assertResult(await runOnce(home, {now: () => NOW, checkin: async () => ({outcome: "failed"})}), "failed");
+  assert.equal((await status(home)).lastOutcome, "failed");
+});
 for (const [label, content] of [
   ["invalid JSON", "{" + SECRET], ["null", "null"], ["array", "[]"], ["empty", "{}"],
   ["wrong version", JSON.stringify({...validState, version: 2})],

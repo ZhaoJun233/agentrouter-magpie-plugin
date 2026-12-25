@@ -62,8 +62,11 @@ node ./local-checkin.mjs watch
 | claimed | 本次返回的服务端 checked_in 严格为 true，且站点用户 ID 匹配；不是余额推算 |
 | done | 服务端 checked_in 严格为 false；**不代表本次发奖，也不据此声称先前发过奖** |
 | failed / ineligible | 暂停，需要人工处理；不能据此说签到成功 |
+| captcha | 站点明确要求验证码，暂停并退出 watch。请在浏览器完成验证后执行 resume，原 24 小时间隔继续生效 |
 | skipped | 24 小时间隔未到，没有再次联网 |
 | paused / busy | 已暂停或有并发锁，没有再次联网 |
+
+0.2.2 的 `run`、`watch` 和 `status` 会区分验证码要求。为兼容 0.2.1，`state.json` 继续使用版本 1，把验证码结果记为 `lastOutcome: "failed"` 和 `lastReason: "captcha"`。回退后旧版显示 `failed`，仍能读取暂停状态、执行 `resume` 并保留原来的下次允许时间。
 
 这只是直接重定向 OAuth 快速路径。GitHub 若需要交互确认，将不能全自动。跨日自动运行是否成功，必须等真实账号在后续到期时再次执行并取得结果，不能用模拟时钟测试代替。
 
