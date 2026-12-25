@@ -150,8 +150,10 @@ for (const [label, responder, outcome] of [
 });
 
 for (const [label, responder, outcome] of [
-  ["confirmed reward", () => Response.json({ success: true, data: { checked_in: true } }), "claimed"],
-  ["no new reward", () => Response.json({ success: true, data: { checked_in: false } }), "done"],
+  ["confirmed reward", () => Response.json({ success: true, data: { id: 42, checked_in: true } }), "claimed"],
+  ["no new reward", () => Response.json({ success: true, data: { id: 42, checked_in: false } }), "done"],
+  ["missing login identity", () => Response.json({ success: true, data: { checked_in: true } }), "failed"],
+  ["missing reward marker with valid identity", () => Response.json({ success: true, data: { id: 42 } }), "failed"],
   ["missing reward marker", () => Response.json({ success: true, data: {} }), "failed"],
   ["HTML verification", () => new Response("<!doctype html>" + fixtureLeak, { status: 403 }), "failed"],
   ["non-JSON failure", () => new Response(fixtureLeak, { status: 502 }), "failed"],

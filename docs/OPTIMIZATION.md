@@ -1,4 +1,4 @@
-# 0.2.1 优化与兼容边界
+# 优化与兼容边界
 
 0.2.1 已发布到 npm 和 GitHub。首次使用请查看[账号导入向导](../README.md#账号导入向导与文件预检)。已有账号升级时保留原记录，无需重新添加。
 
@@ -133,7 +133,13 @@ Magpie 先询问站点、系统访问令牌和数字用户 ID。插件在授权�
 
 GitHub Cookie 是可选签到续期的高权限会话，不随升级自动采集或启用。本次未新增任何自动登录或签到续期机制。远程网关会将凭据保存在远程服务器；格式正确不代表会话有效、账号匹配或可通过 WAF。不得公开 Cookie、令牌或回调，也不能绕过授权确认、2FA 或验证码。
 
-模型测试、余额读取与签到到账应分别确认；余额可能是历史缓存，宿主登录不保证签到成功。独立 [本地签到工具](<../LOCAL-CHECKIN.md>) 保持不变，不自动启用。
+模型测试、余额读取与签到到账应分别确认。余额可能是历史缓存，宿主登录不保证签到成功。独立 [本地签到工具](<../LOCAL-CHECKIN.md>) 不自动启用。
+
+**0.2.2 待发布**。每个插件实例按站点、用户和凭据上下文合并进行中的签到。旧密码账号的余额补查与主动签到可共享登录，最后一个等待者退出后才取消请求。已完成的签到记录最多保留 128 条，超限时淘汰最早更新的记录。仅在内存中保存匿名标识、来源、结果与时间，不读写宿主的 `plugin-checkin.json`，也不在不同进程间协调。
+
+旧密码的派生结果只在相关操作进行期间共享。签到和用量查询分别从读取账号开始计时，预算为 25 秒和 15 秒。确认到账或无预设 ID 的账号切换登录身份时，旧查询失去写入资格，也不会继续补登。若已取得同一身份的新余额，迟到的查询直接返回它，否则等待下次刷新。有效余额缓存 5 分钟，已有的滑块冷却保持 10 分钟。
+
+仅在返回用量时为身份匹配的余额添加 `aside: true` 的「签到奖励」文本行。失败时保留空窗口和原有历史余额策略。GitHub 在有效回调中拒绝授权时返回 `ineligible`，验证码服务临时故障返回 `failed`。明确要求验证码时返回 `captcha`，独立工具暂停并保留 24 小时间隔。回退时参见[本地工具状态兼容说明](../LOCAL-CHECKIN.md#怎样判定成功)。
 
 ## 4. 选项组合：关闭内联不等于关闭过滤
 
@@ -302,6 +308,8 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
 
 ## 11. 升级与回退
 
+0.2.2 的入口还依赖 [checkin-state.mjs](../checkin-state.mjs)。本地测试和回退均需使用完整版本的文件。
+
 [GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.1) 提供与 npm 一致的 `opencode-agentrouter-auth-0.2.1.tgz` 和 `SHA256SUMS`。离线升级时请下载这两个附件，在下载目录运行 `sha256sum -c SHA256SUMS`，或用 PowerShell 的 `Get-FileHash .\opencode-agentrouter-auth-0.2.1.tgz -Algorithm SHA256` 与校验文件比对。校验值只适用于该 `.tgz` 附件。
 
 1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.2.1 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
@@ -378,6 +386,7 @@ PR 作者报告的真实账号复测为 2 次 `/api/token` 请求、0 次 `/api/
 - [模型校验回归](<../model-guard.test.mjs>)：Gemini Native / Responses / Chat / Anthropic 协议模型元数据校验、末尾与变更模型字段暂存、可配置 `maxModelAttempts` 与 `modelGuardEnabled` 开关、`modelSuffix` 目录主名称解析与 `allowModelSuffixes` 放行/拦截规则、`modelMismatchNotifications`（`model-notice.mjs`）非阻塞日志与 `magpie.tag` 标注、不可重放请求流快照、取消与 64 MiB / 10 分钟边界、面板沙箱交互资源、`URIError` 与非 JSON 请求透传、零输出前置错误保留及终态 400 防二次改写。
 - [请求头与面板回归](<../headers.test.mjs>)：`agy` / `agy-hub` / `agy-sdk` / `codex` / `claude-code` / `opencode` / `none` 预设与别名规范化、`userAgent` / `geminiUserAgent` 语法糖、Gemini `/v1beta` 路由隔离、多层优先级合并与 `originator` 抑制/显式清除、保留头与 CRLF/超限拦截、来路 UA 透传与「自定义请求头」面板沙箱/校验/保存隔离。
 - [用量与 WAF 冷却回归](<../usage.test.mjs>)：5 分钟成功余额缓存与深拷贝防污染、10 分钟 WAF 退避冷却、凭据变更立即失效冷却、冷却期满恢复、Magpie `passing` / `signIn: "kept"` 与恢复指引契约、`expired` 失效清缓存、站内 `userHeaders`/`signIn` 去 Codex 头与 128 条上限淘汰。
+- [签到回归](../checkin.test.mjs)、[实例状态](../checkin-state.test.mjs)与[本地工具](../local-checkin.test.mjs)覆盖错峰并发、独立取消、身份切换、乱序响应、跨日记录、授权拒绝、验证码分类和状态文件兼容性。
 
 ## 13. 已知非保证
 

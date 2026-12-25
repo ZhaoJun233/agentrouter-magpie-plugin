@@ -728,6 +728,41 @@ test('a failed password fallback preserves the self WAF cooldown', async () => {
   assert.match(next.usage.error, /冷却期内暂缓重试/);
 });
 
+for (const cancelled of [false, true]) {
+  test('a confirmed WAF survives a spend timeout but respects explicit cancellation: ' + cancelled, async t => {
+    const budget = new AbortController();
+    const outer = new AbortController();
+    const timeout = AbortSignal.timeout;
+    t.mock.method(AbortSignal, 'timeout', ms => ms === _internal.USAGE_BUDGET_TIMEOUT ? budget.signal : timeout(ms));
+    const p = await AgentRouterAuthPlugin();
+    const getAuth = async () => ({ userId: '42', accessToken: 'sample' });
+    let reads = 0;
+    t.mock.method(globalThis, 'fetch', async url => {
+      if (url.endsWith('/user/self')) {
+        reads++;
+        return new Response('<html>slider</html>');
+      }
+      (cancelled ? outer : budget).abort();
+      throw new Error('aborted');
+    });
+    const result = await p.auth.usage(getAuth, {}, { signal: outer.signal });
+    assert.deepEqual(result.windows, []);
+    if (cancelled) {
+      assert.match(result.error, /已取消/);
+      assert.equal(result.signIn, undefined);
+    } else {
+      assert.match(result.error, /WAF challenge, asks again/);
+      assert.equal(result.signIn, 'kept');
+    }
+    t.mock.restoreAll();
+    const next = await readUsage(await getAuth(), [json({data: {quota: 500000}})], {}, undefined, p);
+    assert.equal(reads, 1);
+    assert.match(next.usage.error, /冷却期/);
+    assert.equal(next.calls.length, 1);
+    assert.ok(next.calls[0].url.endsWith('/api/log/self/stat'));
+  });
+}
+
 for (const firstToFinish of [0, 1]) {
   test('a newer balance wins over an older WAF response when request ' + (firstToFinish + 1) + ' finishes first', async t => {
     const p = await AgentRouterAuthPlugin();
@@ -949,6 +984,19 @@ test('userHeaders and signIn omit Codex headers by default while honoring safe a
   assert.equal(calls[0].headers['User-Agent'], 'Mozilla/5.0');
   assert.equal(calls[0].headers.originator, undefined);
   assert.equal(calls[0].headers['X-Login-Trace'], 'ok');
+});
+
+test('probes sharing a grant keep their start order and cannot overwrite a later balance', () => {
+  const cache = _internal.createUsageCache();
+  const earlier = cache.beginProbe('account');
+  const later = cache.beginProbe('account');
+  const grant = cache.refreshBalance('account');
+  assert.equal(later.finish(true, grant), true);
+  assert.equal(earlier.finish(true, grant), false);
+  const shared = cache.beginProbe('account');
+  const next = cache.refreshBalance('account');
+  assert.equal(cache.beginProbe('account').finish(true), true);
+  assert.equal(shared.finish(true, next), false);
 });
 
 test('createUsageCache evicts the oldest entry when reaching maxEntries', () => {

@@ -4,6 +4,7 @@ import { explainResponse } from "./response.mjs";
 import { prepareRequest } from "./request.mjs";
 import { loadTextFilter } from "./content-filter.mjs";
 import { parseGithubCookie } from "./github-cookie.mjs";
+import { createCheckinState, waitForResult } from "./checkin-state.mjs";
 import { SessionRepairError } from "./session-repair.mjs";
 import { fetchWithModelGuard, isGuardTerminalResponse } from "./model-guard.mjs";
 import { createModelMismatchReporter } from "./model-notice.mjs";
@@ -895,17 +896,17 @@ async function signIn(provider, auth, { signal, timeoutMs = REQUEST_TIMEOUT } = 
   } catch {
     return { ok: false, why: "unreachable" };
   }
-  let json, text;
+  let json;
   try {
-    ({ json, text } = await jsonOrText(res));
-  } catch {
+    json = await checkinPayload(res);
+  } catch (error) {
+    if (error === CAPTCHA) return { ok: false, why: "captcha", blocked: true };
     return { ok: false, why: "unreachable" };
   }
   if (!json) {
-    if (/^\s*<(?:!doctype|html)/i.test(String(text))) return { ok: false, why: "blocked", blocked: true };
     return { ok: false, why: `HTTP ${res.status}` };
   }
-  if (!res.ok || json.success === false) {
+  if (!res.ok || (json.success !== undefined && json.success !== true)) {
     const msg = String(json.message ?? json.msg ?? "");
     // A site failure must never expire credentials or grant a reward.
     const rejected = /密码(?:错误|不正确|不对|不匹配|有误|无效)|(?:账号|账户|用户)(?:已)?(?:被)?封禁/.test(msg)
@@ -927,12 +928,12 @@ async function signIn(provider, auth, { signal, timeoutMs = REQUEST_TIMEOUT } = 
       : undefined;
   if (balance) balance.total = balance.quota + balance.used;
   const session = sessionOf(res);
-  const loginUserId = d.id != null ? String(d.id).trim() : "";
+  const loginUserId = positiveId(d.id);
   // `checked_in: true` means *this* sign-in granted the day's credit. A false
   // means no new grant; a missing/non-boolean marker proves nothing.
   return {
     ok: true,
-    checkedIn: d.checked_in,
+    checkedIn: json.success === true ? d.checked_in : undefined,
     balance,
     name: d.username ?? d.display_name ?? "",
     ...(session ? { session } : {}),
@@ -942,15 +943,20 @@ async function signIn(provider, auth, { signal, timeoutMs = REQUEST_TIMEOUT } = 
 
 // Try the read-only user endpoint first, then password sign-in. Preserve
 // the failure reason when neither returns a complete quota record.
-async function balance(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT, routeOpts } = {}) {
+async function balance(provider, auth, { signal, timeoutMs = USAGE_STEP_TIMEOUT, routeOpts, account, probe } = {}) {
   const viaToken = await balanceByToken(provider, auth, { signal, timeoutMs, routeOpts });
   if (viaToken.ok) return viaToken;
   if (signal?.aborted) return viaToken;
-  const viaLogin = await signIn(provider, auth, { signal, timeoutMs, routeOpts });
-  if (viaLogin.ok && viaLogin.balance) return { ok: true, balance: viaLogin.balance };
+  if (!meta(auth, "username") || !meta(auth, "password")) return viaToken;
+  if (probe && !probe.canContinue()) return { ok: false, superseded: true };
+  const viaLogin = account
+    ? await account.password(composeSignal(timeoutMs, signal))
+    : await signIn(provider, auth, { signal, timeoutMs });
+  if (viaLogin.ok && viaLogin.balance) return { ok: true, balance: viaLogin.balance, userId: viaLogin.userId };
   if (viaLogin.ok) {
     if (viaToken.blocked) return { ...viaToken, loginNoQuota: true };
     if (viaLogin.session && !signal?.aborted) {
+      if (probe && !probe.canContinue(account?.loginOrder)) return { ok: false, superseded: true };
       const sessionAuth = {
         metadata: {
           site: siteName(auth),
@@ -1009,7 +1015,11 @@ async function balanceByToken(provider, auth, { signal, timeoutMs = USAGE_STEP_T
     const quota = quotaNumber(d.quota);
     const used = quotaNumber(d.used_quota);
     if (!Number.isFinite(quota) || !Number.isFinite(used)) return { ok: false, why: "no-quota" };
-    return { ok: true, balance: { quota, used, total: quota + used, name: d.username ?? d.display_name ?? "" } };
+    return {
+      ok: true,
+      userId: d.id == null ? userId(auth) : positiveId(d.id),
+      balance: { quota, used, total: quota + used, name: d.username ?? d.display_name ?? "" },
+    };
   } catch {
     return { ok: false, why: "unreachable" };
   }
@@ -1089,6 +1099,7 @@ function createUsageCache({
 } = {}) {
   const entries = new Map();
   const probes = new Map();
+  const deriving = new Map();
   // Keep credential fingerprints local to the lifetime of this cache.
   const secret = randomBytes(32);
   const limit = Number.isFinite(maxEntries) && maxEntries >= 1 ? Math.floor(maxEntries) : USAGE_CACHE_MAX_ENTRIES;
@@ -1100,7 +1111,7 @@ function createUsageCache({
     entries.set(key, value);
   };
   return {
-    async keyFor(provider, auth) {
+    async keyFor(provider, auth, use = key => key, signal) {
       const parts = [
         siteBase(provider, auth),
         quotaRate(provider),
@@ -1111,10 +1122,38 @@ function createUsageCache({
       ];
       const context = createHmac("sha256", secret).update(JSON.stringify(parts)).digest();
       const password = String(meta(auth, "password") ?? "");
-      if (!password) return context.toString("hex");
-      // Only legacy password accounts need a slow, per-account derivation.
-      const key = await deriveUsageKey(password, context, 32, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 });
-      return key.toString("hex");
+      if (!password) return use(context.toString("hex"));
+      // Keep the derived key available to later callers until the last operation settles.
+      const pendingKey = createHmac("sha256", secret).update(context).update(password).digest("hex");
+      let pending = deriving.get(pendingKey);
+      if (!pending) {
+        const task = deriveUsageKey(password, context, 32, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 })
+          .then(key => key.toString("hex"));
+        pending = { task, users: 0 };
+        deriving.set(pendingKey, pending);
+      }
+      pending.users++;
+      try {
+        const key = await waitForResult(pending.task, signal);
+        if (!signal?.aborted) return await use(key);
+      } finally {
+        if (--pending.users === 0) deriving.delete(pendingKey);
+      }
+    },
+    fingerprint(...parts) {
+      return createHmac("sha256", secret).update(JSON.stringify(parts)).digest("hex");
+    },
+    refreshBalance(key, usage, owner) {
+      const group = probes.get(key);
+      if (group) {
+        group.written = ++group.issued;
+        group.loginProbe = 0;
+      }
+      // A login never replaces a cooldown. Only a missing balance needs a follow-up write.
+      if (this.get(key)?.kind === "waf") return;
+      if (usage) return this.setBalance(key, usage, owner);
+      entries.delete(key);
+      return group?.written;
     },
     get(key) {
       if (!key) return null;
@@ -1132,17 +1171,26 @@ function createUsageCache({
       probes.set(key, group);
       group.pending++;
       const order = ++group.issued;
-      return commit => {
-        if (--group.pending === 0) probes.delete(key);
-        if (!commit || order < group.written) return false;
-        group.written = order;
-        return true;
+      const canContinue = loginOrder => (loginOrder ?? order) >= group.written && this.get(key)?.kind !== "waf";
+      return {
+        canContinue,
+        finish(commit, loginOrder) {
+          if (--group.pending === 0) probes.delete(key);
+          if (!commit || (loginOrder ?? order) < group.written) return false;
+          if (loginOrder !== undefined) {
+            if (order < group.loginProbe || !canContinue(loginOrder)) return false;
+            group.loginProbe = order;
+          }
+          group.written = loginOrder ?? order;
+          return true;
+        },
       };
     },
-    setBalance(key, usage) {
+    setBalance(key, usage, owner) {
       if (!key) return;
       setEntry(key, {
         kind: "ok",
+        owner,
         usage: cloneUsageResult(usage),
         expiresAt: now() + balanceTtlMs,
       });
@@ -1167,37 +1215,56 @@ function createUsageCache({
   };
 }
 
+async function withAccount(getAuth, provider, options, signal, run) {
+  if (signal.aborted) return;
+  const auth = await waitForResult(getAuth(), signal);
+  if (signal.aborted) return;
+  if (!auth || !options?.usageCache) return run(auth);
+  return options.usageCache.keyFor(provider, auth, key => {
+    const account = options.checkins && checkinAccount(provider, auth, key, options);
+    return run(auth, key, account);
+  }, signal);
+}
+
+async function usageOf(getAuth, provider, options = {}) {
+  const budgetSignal = composeSignal(USAGE_BUDGET_TIMEOUT, options?.signal);
+  const usage = await withAccount(getAuth, provider, options, budgetSignal, (auth, cacheKey, account) =>
+    auth ? usageForAccount(provider, auth, { ...options, budgetSignal, cacheKey, account }) : { windows: [] });
+  return usage ?? { error: options?.signal?.aborted ? "AgentRouter：余额查询已取消" : "AgentRouter：余额查询超时", windows: [] };
+}
+
 // magpie cannot show a percent-free consumption window. Use its text status
 // for partial data so spend never becomes a balance or an invented 0% window.
-async function usageOf(getAuth, provider, options = {}) {
-  const outerSignal = options?.signal;
-  if (outerSignal?.aborted) {
-    return { error: "AgentRouter：余额查询已取消", windows: [] };
-  }
-  const auth = await getAuth();
-  if (!auth) return { windows: [] };
-  const routeOpts = options?.routeOpts;
-  const usageCache = options?.usageCache;
-  const cacheKey = await usageCache?.keyFor(provider, auth);
-  if (outerSignal?.aborted) return { error: "AgentRouter：余额查询已取消", windows: [] };
+async function usageForAccount(provider, auth, { usageCache, cacheKey, account, routeOpts, budgetSignal, signal }) {
+  const withReward = (usage, owner) => {
+    const result = cloneUsageResult(usage);
+    const reward = account?.window(owner);
+    if (reward) result.windows.push(reward);
+    return result;
+  };
   const cached = cacheKey ? usageCache.get(cacheKey) : null;
   if (cached?.kind === "ok") {
-    return cloneUsageResult(cached.usage);
+    return withReward(cached.usage, cached.owner);
   }
-  const budgetSignal = composeSignal(USAGE_BUDGET_TIMEOUT, outerSignal);
   let b, canWrite;
   if (cached?.kind === "waf") {
     b = { ok: false, why: "blocked", blocked: true, loginNoQuota: cached.loginNoQuota, fromCooldown: true };
   } else {
-    const finish = cacheKey && usageCache.beginProbe(cacheKey);
+    const probe = cacheKey && usageCache.beginProbe(cacheKey);
     try {
-      b = await balance(provider, auth, { signal: budgetSignal, timeoutMs: USAGE_STEP_TIMEOUT, routeOpts });
+      b = await balance(provider, auth, { signal: budgetSignal, routeOpts, account, probe });
     } finally {
-      canWrite = finish?.(!outerSignal?.aborted && (b?.ok || b?.expired || b?.blocked));
+      const usable = b?.blocked || (!budgetSignal.aborted && (b?.ok || b?.expired));
+      canWrite = probe?.finish(!signal?.aborted && usable, account?.loginOrder);
     }
   }
-  if (outerSignal?.aborted) {
-    return { error: "AgentRouter：余额查询已取消", windows: [] };
+  if (signal?.aborted || (budgetSignal.aborted && !b.blocked)) return;
+  // Never combine a superseded balance with the reward from a later login.
+  if (b.superseded || (b.ok && canWrite === false)) {
+    const current = usageCache.get(cacheKey);
+    if (current?.kind === "ok") return withReward(current.usage, current.owner);
+    if (!current) return { error: "AgentRouter：余额已变更，等待下次刷新", signIn: "kept", windows: [] };
+    b = { ok: false, blocked: true, loginNoQuota: current.loginNoQuota, fromCooldown: true };
   }
   if (!b.ok) {
     if (canWrite) {
@@ -1205,9 +1272,8 @@ async function usageOf(getAuth, provider, options = {}) {
       if (b.blocked) usageCache.setWaf(cacheKey, { loginNoQuota: Boolean(b.loginNoQuota) });
     }
     const spend = await spendOf(provider, auth, { signal: budgetSignal, routeOpts });
-    if (outerSignal?.aborted) {
-      return { error: "AgentRouter：余额查询已取消", windows: [] };
-    }
+    // A spend timeout must not discard a confirmed challenge or the host's last balance.
+    if (signal?.aborted || (budgetSignal.aborted && !b.blocked)) return;
     const wafRecovery =
       "不影响模型调用；可在站点控制台查看实时余额，或在浏览器通过站点验证后更新账号 cookie 临时恢复（阿里云 WAF 票据过期后会再次触发）";
     const wafTransient = "WAF challenge, asks again after cooldown";
@@ -1248,7 +1314,13 @@ async function usageOf(getAuth, provider, options = {}) {
             : `AgentRouter：无法读取余额（${b.why}）`;
     return { error: why, windows: [] };
   }
-  const bal = b.balance;
+  const result = balanceUsage(provider, b.balance);
+  const owner = account?.ownerFor(b.userId);
+  if (canWrite) usageCache.setBalance(cacheKey, result, owner);
+  return withReward(result, owner);
+}
+
+function balanceUsage(provider, bal) {
   // The site counts in 1/500000 dollars unless it says otherwise.
   const rate = quotaRate(provider);
   const dollars = (n) => Math.round((n / rate) * 100) / 100;
@@ -1267,7 +1339,7 @@ async function usageOf(getAuth, provider, options = {}) {
   const whole = dollars(bal.total);
   const usedTenths = bal.total > 0 ? Math.round(Math.min(1, Math.max(0, bal.used / bal.total)) * 1000) : 0;
 
-  const result = {
+  return {
     plan: bal.name || undefined,
     balance: `$${left.toFixed(2)}`,
     windows: [
@@ -1282,8 +1354,6 @@ async function usageOf(getAuth, provider, options = {}) {
       },
     ],
   };
-  if (canWrite) usageCache.setBalance(cacheKey, result);
-  return cloneUsageResult(result);
 }
 
 // A completed login and a confirmed reward are different results.
@@ -1293,15 +1363,73 @@ function checkinResult(checkedIn) {
   return { outcome: "failed", message: "AgentRouter：登录成功但站点未返回有效签到标记，无法确认额度发放" };
 }
 
+const CAPTCHA = Symbol("captcha");
+
+async function checkinPayload(response) {
+  const { json, text } = await jsonOrText(response);
+  if (response.ok ? json?.success === true : ![400, 401, 403].includes(response.status)) return json;
+  const message = json ? json.message ?? json.msg ?? "" : text;
+  if (!/验证码|滑块验证|人机验证|\b(?:captcha|hcaptcha|recaptcha)\b|cf-turnstile|aliyunCaptcha|aliyun_waf_aa/i.test(message)) return json;
+  // A verification service outage cannot be resolved by a manual challenge.
+  if (/(?:验证码|滑块验证|人机验证)(?:服务|接口|系统)?(?:当前|暂时?)?(?:不可用|故障|维护|异常|繁忙|超时|加载失败)/.test(message)
+      || /\b(?:captcha|hcaptcha|recaptcha)(?: service| provider| server)?(?: is)?(?: temporarily| currently)? (?:unavailable|not available|offline|down|unreachable|under maintenance|timed out)\b/i.test(message)) {
+    throw new Error("captcha-service-unavailable");
+  }
+  throw CAPTCHA;
+}
+
+function captchaResult() {
+  return { outcome: "captcha", message: "AgentRouter：需要验证码，请在浏览器完成验证后手动签到" };
+}
+
+function checkinAccount(provider, auth, cacheKey, { usageCache, checkins }) {
+  // An explicit skip wins over hidden Cookie metadata. Malformed input must not fall back.
+  const parsed = parseGithubCookie(meta(auth, "githubCookieMode") === "skip" ? "" :
+    auth.githubCookie ?? auth.metadata?.githubCookie ?? "");
+  const key = usageCache.fingerprint(cacheKey, parsed.cookie, parsed.error);
+  const expectedId = userId(auth);
+  const ownerFor = id => id ? usageCache.fingerprint(id) : undefined;
+
+  function attempt(method, signal, source) {
+    return checkins.share(method + key, signal, async shared => {
+      const login = method === "password" ? await signIn(provider, auth, { signal: shared }) : undefined;
+      const result = login ? passwordResult(login, expectedId) : await githubCheckin(provider, auth, parsed, shared);
+      if (shared.aborted) return;
+      const owner = ownerFor(expectedId || login?.userId);
+      const changed = checkins.record(key, result.outcome, source, owner);
+      const current = usageCache.get(cacheKey);
+      const switched = !expectedId && owner && (current?.kind === "ok" ? current.owner !== owner : changed);
+      let loginOrder;
+      if (result.outcome === "claimed" || switched) {
+        const fresh = login?.balance && (result.outcome === "claimed" || result.outcome === "done");
+        loginOrder = usageCache.refreshBalance(cacheKey, fresh ? balanceUsage(provider, login.balance) : undefined, owner);
+      }
+      return { result, login, loginOrder };
+    });
+  }
+
+  let loginOrder;
+  return {
+    get loginOrder() { return loginOrder; },
+    ownerFor,
+    window: owner => owner && checkins.windowFor(key, owner),
+    async password(signal) {
+      const response = await attempt("password", signal, "usage");
+      loginOrder = response?.loginOrder;
+      return response?.login ?? { ok: false, why: "unreachable" };
+    },
+    check: signal => attempt(parsed.cookie === "" ? "password" : "github", signal, "checkin"),
+  };
+}
+
 // GitHub's session is NOT the AgentRouter session. Start a fresh OAuth login
 // without the old site's identity; otherwise New API may bind instead of login.
 // No automatic redirects, form submissions, or forwarding cookies across sites.
-async function githubCheckin(provider, auth, cookieText) {
+async function githubCheckin(provider, auth, parsed, signal) {
   const expectedId = userId(auth);
   if (!/^[1-9][0-9]*$/.test(expectedId)) {
     return { outcome: "ineligible", message: "AgentRouter：GitHub 自动签到需要本站用户 ID，以校验登录账号" };
   }
-  const parsed = parseGithubCookie(cookieText);
   if (parsed.error || !parsed.cookie) {
     return { outcome: "ineligible", message: "AgentRouter：" + (parsed.error || "GitHub 自动签到需要 GitHub 登录 Cookie，可稍后重新配置") };
   }
@@ -1313,15 +1441,14 @@ async function githubCheckin(provider, auth, cookieText) {
     if (base.protocol !== "https:" || base.username || base.password || base.pathname !== "/" || base.search || base.hash) {
       return { outcome: "ineligible", message: "AgentRouter：自动签到要求可信的 HTTPS 站点根地址" };
     }
-    const signal = withTimeout(REQUEST_TIMEOUT);
     const publicHeaders = { Accept: "application/json", "User-Agent": "Mozilla/5.0" };
     const siteJSON = async (path, cookie = "") => {
       const response = await fetch(base.origin + path, {
         headers: { ...publicHeaders, ...(cookie ? { Cookie: cookie } : {}) },
         redirect: "manual", signal,
       });
+      const payload = await checkinPayload(response);
       if (!response.ok) throw new Error("site-http");
-      const payload = await response.json();
       if (payload?.success !== true) throw new Error("site-rejected");
       return { payload, cookie: sessionOf(response) };
     };
@@ -1342,16 +1469,24 @@ async function githubCheckin(provider, auth, cookieText) {
         headers: { Accept: "text/html", "User-Agent": "Mozilla/5.0", Cookie: githubCookie },
         redirect: "manual", signal,
       });
-      if (response.status === 200) return manual;
-      if (![301, 302, 303, 307, 308].includes(response.status)) throw new Error("github-http");
+      if (![301, 302, 303, 307, 308].includes(response.status)) {
+        await checkinPayload(response);
+        if (response.status === 200) return manual;
+        throw new Error("github-http");
+      }
       const location = response.headers.get("location");
       if (!location) throw new Error("no-location");
       const next = new URL(location, url);
       if (next.protocol !== "https:" || next.username || next.password || next.hash) throw new Error("unsafe-location");
       if (next.origin === base.origin) {
-        if (next.pathname !== "/oauth/github" || next.searchParams.get("state") !== state || !next.searchParams.get("code")) {
+        const params = next.searchParams;
+        if (next.pathname !== "/oauth/github" || params.getAll("state").length !== 1 || params.get("state") !== state) {
           throw new Error("invalid-callback");
         }
+        if (params.get("error") === "access_denied" && params.getAll("error").length === 1 && !params.has("code")) {
+          return { outcome: "ineligible", message: "AgentRouter：GitHub 授权已拒绝，请在浏览器中确认授权后重试" };
+        }
+        if (params.has("error") || params.getAll("code").length !== 1 || !params.get("code")) throw new Error("invalid-callback");
         callback = next;
         break;
       }
@@ -1366,11 +1501,12 @@ async function githubCheckin(provider, auth, cookieText) {
     stage = "兑换 OAuth 登录结果";
     const query = new URLSearchParams({code: callback.searchParams.get("code"), state, mode: "login"});
     const { payload: login } = await siteJSON("/api/oauth/github?" + query, "session=" + stateCookie);
-    if (String(login.data?.id ?? "") !== expectedId || login.message === "bind") {
+    if (positiveId(login.data?.id) !== expectedId || login.message === "bind") {
       return { outcome: "ineligible", message: "AgentRouter：GitHub 登录结果与当前账号用户 ID 不符，未将当前账号标记为已签到；请核对每个账号的 githubCookie" };
     }
     return checkinResult(login.data?.checked_in);
-  } catch {
+  } catch (error) {
+    if (error === CAPTCHA) return captchaResult();
     // Exception text can contain cookies or one-time codes; never echo it.
     return { outcome: "failed", message: "AgentRouter：" + stage + "失败（网络、站点响应或验证码异常），未确认签到，稍后重试" };
   }
@@ -1388,17 +1524,17 @@ async function githubCheckin(provider, auth, cookieText) {
 // when the site explicitly reports no new grant (not proof of an earlier one). A
 // wrong password is the account's to fix and settles for the day; a site
 // that is down is retried, as magpie retries any `failed`.
-async function checkinOf(getAuth, provider, { routeOpts } = {}) {
-  const auth = await getAuth();
-  if (!auth) return { outcome: "failed", message: "AgentRouter：尚未登录" };
-  // Explicit skip wins over stale hidden Cookie metadata, including on older hosts.
-  const githubCookie = meta(auth, "githubCookieMode") === "skip" ? "" :
-    (auth.githubCookie ?? auth.metadata?.githubCookie);
-  // Only parser-recognized blanks fall back; malformed saved values must still be rejected.
-  if (parseGithubCookie(githubCookie ?? "").cookie !== "") {
-    return githubCheckin(provider, auth, githubCookie);
-  }
-  const r = await signIn(provider, auth, { routeOpts });
+async function checkinOf(getAuth, provider, options) {
+  const signal = composeSignal(CHECKIN_TIMEOUT, options.signal);
+  const result = await withAccount(getAuth, provider, options, signal, async (auth, key, account) => {
+    if (!auth) return { outcome: "ineligible", message: "AgentRouter：尚未登录" };
+    const attempt = await account.check(signal);
+    if (attempt) return { ...attempt.result };
+  });
+  return result ?? { outcome: "failed", message: "AgentRouter：签到已取消或超时，未确认到账" };
+}
+
+function passwordResult(r, expectedId) {
   if (!r.ok) {
     if (r.why === "no-password") {
       return {
@@ -1414,10 +1550,14 @@ async function checkinOf(getAuth, provider, { routeOpts } = {}) {
         signIn: "expired",
       };
     }
-    if (r.blocked) {
-      return { outcome: "failed", message: "AgentRouter：登录接口被站点验证码拦截，稍后重试" };
-    }
+    if (r.blocked) return captchaResult();
     return { outcome: "failed", message: `AgentRouter：登录失败（${r.why}）` };
+  }
+  if (!r.userId) {
+    return { outcome: "failed", message: "AgentRouter：登录响应缺少有效用户 ID，无法确认签到归属" };
+  }
+  if (expectedId && r.userId !== expectedId) {
+    return { outcome: "ineligible", message: "AgentRouter：登录用户 ID 与当前账号不符，请核对登录账号" };
   }
   return checkinResult(r.checkedIn);
 }
@@ -1608,6 +1748,7 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
   activePluginOptions = () => instanceOptions;
   const routeOpts = () => ({ pluginOptions: instanceOptions, codexHeadersEnabled: instanceCodexHeaders() });
   const usageCache = createUsageCache();
+  const checkins = createCheckinState();
   const portableResponses = () => input?.magpie?.option?.(PROVIDER, "portable-responses") !== false;
   const textFilterEnabled = () => input?.magpie?.option?.(PROVIDER, "text-filter") !== false;
   const sessionRepairEnabled = () => input?.magpie?.option?.(PROVIDER, "codex-session-repair") === true;
@@ -1812,8 +1953,8 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
         };
       },
 
-      usage: (getAuth, provider, opts) => usageOf(getAuth, provider, { ...opts, routeOpts: routeOpts(), usageCache }),
-      checkin: (getAuth, provider) => checkinOf(getAuth, provider, { routeOpts: routeOpts() }),
+      usage: (getAuth, provider, opts) => usageOf(getAuth, provider, { ...opts, routeOpts: routeOpts(), usageCache, checkins }),
+      checkin: (getAuth, provider, opts) => checkinOf(getAuth, provider, { signal: opts?.signal, usageCache, checkins }),
 
       // Switches the user can turn on the provider's editor.
       options: [

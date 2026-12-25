@@ -12,7 +12,8 @@ import { currentWindowsTrustee, isPrivateWindowsAcl } from "./windows-acl.mjs";
 
 const DAY = 24 * 60 * 60 * 1000;
 const REPO = path.dirname(fileURLToPath(import.meta.url));
-const RESULTS = new Set(["claimed", "done", "failed", "ineligible"]);
+const RESULTS = new Set(["claimed", "done", "failed", "ineligible", "captcha"]);
+const STOP = new Set(["failed", "ineligible", "captcha", "paused", "busy"]);
 class LocalError extends Error {
   constructor(code) { super(code); this.code = code; }
 }
@@ -148,16 +149,20 @@ async function readState(home) {
       || typeof s.paused !== "boolean" || !Number.isSafeInteger(s.lastAttemptAt) || s.lastAttemptAt < 0
       || !Number.isSafeInteger(s.nextAttemptAt) || s.nextAttemptAt < 0
       || (s.lastOutcome !== null && s.lastOutcome !== "interrupted" && !RESULTS.has(s.lastOutcome))
+      || (s.lastReason !== undefined && (s.lastOutcome !== "failed" || s.lastReason !== "captcha"))
       || (s.lastOutcome === null ? (s.lastAttemptAt !== 0 || s.nextAttemptAt !== 0)
           : s.nextAttemptAt !== s.lastAttemptAt + DAY)) fail("INVALID_STATE");
+  if (s.lastReason === "captcha") s.lastOutcome = "captcha";
   return s;
 }
 
 async function writeState(home, state) {
+  // Keep the v1 outcome readable by 0.2.1, including after resume.
+  const saved = state.lastOutcome === "captcha" ? { ...state, lastOutcome: "failed", lastReason: "captcha" } : state;
   // Never write the auth object, response body, OAuth code or exception text.
   const temporary = path.join(home, ".state-" + randomUUID() + ".tmp");
   try {
-    await fs.writeFile(temporary, JSON.stringify(state, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    await fs.writeFile(temporary, JSON.stringify(saved, null, 2) + "\n", { flag: "wx", mode: 0o600 });
     await fs.rename(temporary, path.join(home, "state.json"));
   } finally { await fs.rm(temporary, { force: true }); }
 }
@@ -244,7 +249,7 @@ export async function watch(home = defaultHome(), { signal, report = r => consol
     const text = JSON.stringify(result);
     if (text !== previous) report(result);
     previous = text;
-    if (["failed", "ineligible", "paused", "busy"].includes(result.outcome)) return result;
+    if (STOP.has(result.outcome)) return result;
     try { await poll(60_000); }
     catch (error) { if (!signal?.aborted) throw error; }
   }
@@ -276,7 +281,7 @@ async function main(argv) {
     result = await actions[command](home);
     console.log(JSON.stringify(result));
   }
-  if (["failed", "ineligible", "paused", "busy"].includes(result?.outcome)) process.exitCode = 2;
+  if (STOP.has(result?.outcome)) process.exitCode = 2;
 }
 
 // Node 20 lacks import.meta.main. Resolve both sides through junctions there.
