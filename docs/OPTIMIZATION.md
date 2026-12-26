@@ -1,12 +1,12 @@
 # 优化与兼容边界
 
-0.2.1 已发布到 npm 和 GitHub。首次使用请查看[账号导入向导](../README.md#账号导入向导与文件预检)。已有账号升级时保留原记录，无需重新添加。
+**0.2.2** 新增[签到奖励](../README.md#签到奖励)展示，合并同一账号的并发登录。首次使用请查看[账号导入向导](../README.md#账号导入向导与文件预检)。已有账号升级时保留原记录，无需重新添加。
 
 [登录与凭据边界](#3a-020-登录与凭据边界) · [升级与回退](#11-升级与回退) · [版本验证记录](#12-维护者的原生验证)
 
 [使用说明](<../README.md>) · [版本记录](<../CHANGELOG.md>) · [MIT 许可](<../LICENSE>)
 
-本文说明 **0.1.19** 的 Gemini Native Schema 数值约束归一化（[request.mjs](<../request.mjs>)）与瞬态错误正文防误判 413 `request_too_large` 隔离（[response.mjs](<../response.mjs>)），**0.1.18** 的余额查询成功缓存（5 分钟）与阿里云 WAF 退避冷却（10 分钟）、兼容 Magpie `keepLast` 历史余额保留（`asks again` / `signIn: "kept"`）、站内接口中性请求头与恢复指引，**0.1.17** 的 Antigravity（`agy`）与多客户端请求头预设、Gemini 专用隔离及「自定义请求头」提供商面板，**0.1.16** 的余额查询超时预算与回退优化、401 `unauthorized client detected` 防误标过期与面板首屏稳定化，0.1.15 的控制面与本地文件安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据升级及 `/responses/compact` 与工具 Schema 清理，0.1.14 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。安装命令固定 0.2.1，先查询 npm 官方 registry 确认可用；源码、npm 包和宿主实际加载版本应分别核对。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
+本文说明 **0.1.19** 的 Gemini Native Schema 数值约束归一化（[request.mjs](<../request.mjs>)）与瞬态错误正文防误判 413 `request_too_large` 隔离（[response.mjs](<../response.mjs>)），**0.1.18** 的余额查询成功缓存（5 分钟）与阿里云 WAF 退避冷却（10 分钟）、兼容 Magpie `keepLast` 历史余额保留（`asks again` / `signIn: "kept"`）、站内接口中性请求头与恢复指引，**0.1.17** 的 Antigravity（`agy`）与多客户端请求头预设、Gemini 专用隔离及「自定义请求头」提供商面板，**0.1.16** 的余额查询超时预算与回退优化、401 `unauthorized client detected` 防误标过期与面板首屏稳定化，0.1.15 的控制面与本地文件安全加固、Magpie 市场元数据与 `fellBack` 缓存保护、Anthropic 纯模型适配、`gpt-6.2-sol`/`gpt-6.2-astra` 元数据升级及 `/responses/compact` 与工具 Schema 清理，0.1.14 的同模型后缀放行（`allowModelSuffixes`）与模型错配提醒（`modelMismatchNotifications`）、0.1.13 的实际模型校验与可配置错配重试、0.1.12 的登录占位 `0 / 0` 余额防覆写与 WAF 错误透传修复，以及延续的 0.1.11 上游 Gemini Native（`@ai-sdk/google` + `/v1beta`）自动适配、可选会话资源清理、中文功能选项、可配置限流等待、站点选择、系统访问令牌接入与兼容能力。下文保留既有优化与安全边界，示例不含真实请求、账号或凭据。
 
 0.1.19 解决两类线上兼容性问题：（1）Antigravity（`agy`）等客户端按 proto3 JSON 规范将 Gemini Schema 的 `int64` 字段（如 `maxItems`）序列化为字符串（`"12"`），触发 AgentRouter `gemini-4-carbon` 渠道 HTTP 400 `value at properties.steps.maxItems must be a number`。在 [request.mjs](<../request.mjs>) 中为 `POST .../models/*:generateContent` / `:streamGenerateContent` 新增 `normalizeGeminiSchemas()` 与 `prepareGeminiRequest()`（32 MiB / 2s 有界读取 + 快速正则短路），仅将工具声明与 `responseSchema` 中的数值约束关键字（`minItems`/`maxItems`/`minLength`/`maxLength`/`minProperties`/`maxProperties`/`minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`multipleOf` 及 snake_case）转为 JSON 数字，不触碰 `default`/`enum`/`example`/`const` 等数据关键字，也不对 Gemini 正文执行 Responses 过滤或历史内联；（2）当上游 429/500/502/503/504 瞬态错误的原文或 `code` 含有命中 Magpie 宿主 `bodyCapWords` 的短语时，宿主可能误将 503 繁忙改写为 413 `request_too_large`，诱发 Codex 误触发上下文压缩循环。在 [response.mjs](<../response.mjs>) 的 `transientFailureResponse()` 中镜像 `BODY_CAP_WORDS`，将命中时的截断（256 字符）URL 编码原文移入响应头 `x-agentrouter-upstream-error`，保持原始瞬态状态码与排障信息。已在 `wap-vps` 完成 `0.1.19-dev.1` 生产试部署复审。
 
@@ -135,7 +135,7 @@ GitHub Cookie 是可选签到续期的高权限会话，不随升级自动采集
 
 模型测试、余额读取与签到到账应分别确认。余额可能是历史缓存，宿主登录不保证签到成功。独立 [本地签到工具](<../LOCAL-CHECKIN.md>) 不自动启用。
 
-**0.2.2 待发布**。每个插件实例按站点、用户和凭据上下文合并进行中的签到。旧密码账号的余额补查与主动签到可共享登录，最后一个等待者退出后才取消请求。已完成的签到记录最多保留 128 条，超限时淘汰最早更新的记录。仅在内存中保存匿名标识、来源、结果与时间，不读写宿主的 `plugin-checkin.json`，也不在不同进程间协调。
+从 0.2.2 起，每个插件实例按站点、用户和凭据上下文合并进行中的签到。旧密码账号的余额补查与主动签到可共享登录，最后一个等待者退出后才取消请求。已完成的签到记录最多保留 128 条，超限时淘汰最早更新的记录。仅在内存中保存匿名标识、来源、结果与时间，不读写宿主的 `plugin-checkin.json`，也不在不同进程间协调。
 
 旧密码的派生结果只在相关操作进行期间共享。签到和用量查询分别从读取账号开始计时，预算为 25 秒和 15 秒。确认到账或无预设 ID 的账号切换登录身份时，旧查询失去写入资格，也不会继续补登。若已取得同一身份的新余额，迟到的查询直接返回它，否则等待下次刷新。有效余额缓存 5 分钟，已有的滑块冷却保持 10 分钟。
 
@@ -308,15 +308,16 @@ Markdown 采取保守策略，而不是试图实现完整语法解析器：
 
 ## 11. 升级与回退
 
-0.2.2 的入口还依赖 [checkin-state.mjs](../checkin-state.mjs)。本地测试和回退均需使用完整版本的文件。
+**从 0.2.1 升级**时请替换完整插件包。0.2.2 的入口依赖新增的 [checkin-state.mjs](../checkin-state.mjs)。只替换 `index.mjs` 会导致插件加载失败。重新加载后，首次取得可核实的签到结果和有效余额时才显示奖励行。
 
-[GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.1) 提供与 npm 一致的 `opencode-agentrouter-auth-0.2.1.tgz` 和 `SHA256SUMS`。离线升级时请下载这两个附件，在下载目录运行 `sha256sum -c SHA256SUMS`，或用 PowerShell 的 `Get-FileHash .\opencode-agentrouter-auth-0.2.1.tgz -Algorithm SHA256` 与校验文件比对。校验值只适用于该 `.tgz` 附件。
+**离线安装**可在联网机器上用 `npm pack opencode-agentrouter-auth@0.2.2 --registry=https://registry.npmjs.org` 下载官方包。若从 [GitHub Releases](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases) 下载，请选取同一版本的 `opencode-agentrouter-auth-0.2.2.tgz` 和 `SHA256SUMS`。在下载目录运行 `sha256sum -c SHA256SUMS`，或用 PowerShell 的 `Get-FileHash .\opencode-agentrouter-auth-0.2.2.tgz -Algorithm SHA256` 与校验文件比对。校验值只适用于该 `.tgz` 附件。
 
-1. 阅读 [使用说明](<../README.md>) 和 [版本记录](<../CHANGELOG.md>)，核对来源：npm 安装固定 0.2.1 并先查询官方 registry；本地包/目录安装应核对提交、包版本和宿主实际运行版本。不能把源码版本号当成 npm 发布或远程网关升级证明。
+1. 阅读[使用说明](../README.md)和[版本记录](../CHANGELOG.md)。npm 安装固定到 0.2.2，先查询官方 registry 确认可用。使用本地包或目录时，分别核对源码提交、包版本和宿主实际加载的版本。
 2. 在受保护的位置备份当前插件版本、私有词表及宿主管理的配置；不要将凭据备份加入公开仓库。
 3. 使用已核验的完整本地包或完整插件目录升级，不能只覆盖入口文件。0.2.0 增加 `import-accounts.mjs`、`ui/import-guide.{html,js,css}`、`ui/import-format.js` 和 `ui/package.json`。[body-inspection.mjs](<../body-inspection.mjs>) 与 0.1.10 新增的 [session-repair.mjs](<../session-repair.mjs>) 是运行时必需模块；0.1.13 起必需 [model-guard.mjs](<../model-guard.mjs>) 及 `ui/` 面板文件，0.1.14 起还必需 [model-notice.mjs](<../model-notice.mjs>)，0.1.17 起还必需 [headers.mjs](<../headers.mjs>) 及 `ui/request-headers.{html,js,css}`，漏带会导致加载或面板失败。
 4. 无需迁移认证字段或环境变量；升级前后核对旧 key、site 和其他设置不变，不必重新登录。新增有损开关默认关闭，旧开关值不改写。重新加载插件，让运行中的 loader 使用新源码与规则快照。先确认独立开关组合符合自己的使用意图。
 5. 如只需停用正文变换，可关闭三个正文选项；这不会停用响应诊断。需要完整回退时，恢复此前验证过的完整版本并重新加载，不混用新旧模块。
+   回退到 0.2.1 后，用量卡片不再显示签到奖励，重叠签到也不再合并。[本地工具](../LOCAL-CHECKIN.md#怎样判定成功)仍能读取暂停状态和下次允许时间。验证码结果在旧版显示为 `failed`，请保留 `state.json`。
    回退到 0.1.19 会失去账号导入向导、文件预检、API Key 检查后保存和系统访问令牌按需补选。请按第 6 步核对国内站账号。
    回退到 0.1.18 会失去 Gemini Native Schema 数值约束归一化（[request.mjs](<../request.mjs>)）与瞬态错误正文防误判 413 `request_too_large` 隔离（[response.mjs](<../response.mjs>)）。
    回退到 0.1.17 会失去余额 5 分钟成功缓存与 10 分钟 WAF 退避冷却、WAF 拦截下的 Magpie 历史余额保留（`asks again` / `signIn: "kept"`）与恢复指引，以及 `/api/user/*` 去 Codex 请求头隔离（[Issue #27](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/27)）。
@@ -344,6 +345,8 @@ npm pack --dry-run
 ```
 
 Python 命令仅执行维护脚本的测试部分，不调用 Docker。这些回归不需要真实账号或凭据；不要用真实登录或生产请求替代合成回归。
+
+0.2.2 的[功能变更](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/pull/31)合并至 `master` 后，提交 `f5ce05a` 的 [CI](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/actions/runs/51801722279) 和 [CodeQL](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/actions/runs/51801722291) 均通过。CI 在 Ubuntu 和 Windows 上分别使用 Node.js 20、22、24 运行插件测试、PR 规则测试、Python 测试及打包预检。签到测试使用模拟响应，未验证真实账号到账或生产网关升级。
 
 0.2.0 发布准备在 Windows、Node.js v24.22.1、Python 3.13.12 上完成 **Node.js 528 项、policy 14 项、Python 2 项**本地回归；打包预检为 **31 个文件**（包含 `import-accounts.mjs`、`ui/import-guide.{html,js,css}`、`ui/import-format.js` 与 `ui/package.json`，不包含测试文件、私有词表、凭据或会话记录）。已在生产环境（`magpie v0.1.5872`，内置 Bun `1.4.5`）完成 `0.2.0` 离线包 31 文件部署生效与 10 项非破坏性生产复审（覆盖启动/运行日志、插件与 3 个面板资源注册、既有账号与选项零变更、路由与模型转发健康度、CLI TXT/CSV 预检与 `--apply` 退出码 `3`、4 种登录覆盖风险前置提醒、GitHub 禁用配置/无效用户 ID/掩码列表防护），并同步复核 `settle()` / `auth.import`、`/api/user/self` WAF 态与 `method: "auto"` 三项宿主及站点外部边界。
 
