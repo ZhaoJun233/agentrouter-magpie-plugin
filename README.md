@@ -1,6 +1,6 @@
 # AgentRouter 插件（Magpie）
 
-**v0.2.1 已发布** · [opencode-agentrouter-auth@0.2.1](https://www.npmjs.com/package/opencode-agentrouter-auth/v/0.2.1) · [GitHub Release](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases/tag/v0.2.1) · [账号导入向导](#账号导入向导与文件预检) · [升级与回退](docs/OPTIMIZATION.md#11-升级与回退)
+**v0.2.2** · [opencode-agentrouter-auth@0.2.2](https://www.npmjs.com/package/opencode-agentrouter-auth/v/0.2.2) · [GitHub Releases](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/releases) · [账号导入向导](#账号导入向导与文件预检) · [升级与回退](docs/OPTIMIZATION.md#11-升级与回退)
 
 给 magpie 接入 AgentRouter [国际站](https://agentrouter.org/)或[国内站](https://ps.air-outer.com/)：支持 API Key、GitHub 与系统访问令牌登录，提供模型调用、余额与用量查询、每日签到、**可自定义请求头**，以及可独立开关的实际模型校验、文字替换、历史内联和 Codex 会话资源清理。
 
@@ -9,7 +9,7 @@
 - [贡献指南](<CONTRIBUTING.md>)：Issue → PR → 自动检查 → 人工审查。
 - [安全政策](<SECURITY.md>)：敏感信息处理与私密漏洞报告。
 - [优化设计与升级指南](<docs/OPTIMIZATION.md>)：问题背景、与参考项目的取舍、兼容边界、升级/回滚与本地验证。
-- [更新日志](<CHANGELOG.md>) 收录 0.2.2 的待发布变更和历史版本记录。
+- [更新日志](<CHANGELOG.md>) 收录各版本的变更和升级说明。
 - [本地签到说明](<LOCAL-CHECKIN.md>)：独立签到工具的使用与安全边界。
 
 **本文目录：**
@@ -27,6 +27,14 @@
 ---
 
 ## 近期更新
+
+### 0.2.2 签到奖励与并发登录
+
+签到后刷新用量卡片。插件核实账号和签到结果，并成功读取余额后，会按北京时间显示[签到奖励](#签到奖励)。
+
+- **今日已确认到账**表示站点确认本次发放了额度。**本次未新增额度**只说明这次登录没有新增额度，不能据此判断当天是否已发放。
+- 同一插件实例会合并同站点、同账号、同凭据的重叠签到请求。旧密码账号的余额补查也能共享这次登录。
+- [本地签到工具](LOCAL-CHECKIN.md#定时安全与恢复规则)遇到验证码会暂停。完成验证后可执行 `node ./local-checkin.mjs resume` 恢复，原有 24 小时间隔继续有效。
 
 ### 0.2.0 账号导入简化
 
@@ -52,19 +60,19 @@
 
 ```bash
 # 在有 Node.js / npm 的终端查询目标版本；确认可用后再安装
-npm view opencode-agentrouter-auth@0.2.1 version --registry=https://registry.npmjs.org
+npm view opencode-agentrouter-auth@0.2.2 version --registry=https://registry.npmjs.org
 
 # Docker：查询成功后安装，容器名按你的实际部署修改
-docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.2.1
+docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.2.2
 
 # 或者，本地 / 原生进程部署
-magpie plugin add npm:opencode-agentrouter-auth@0.2.1
+magpie plugin add npm:opencode-agentrouter-auth@0.2.2
 ```
 
 - Docker 与原生进程命令二选一。安装后用 `magpie plugin list --json`（Docker 中在命令前加 `docker exec magpie`）核对插件，再在面板检查 AgentRouter 的插件选项和登录状态。
 - 如果版本查询返回 `E404`，该版本在所查 registry 尚不可用；不要把源码版本号当成 npm 已发布证明，可改用下方源码安装。若仅宿主安装失败，可运行 `magpie plugin registry` 检查它实际使用的 registry；查询命令不会替你修改宿主设置。
 - 已用本地目录安装的用户，继续更新原目录即可；不要直接再添加一份 npm 插件。先备份并确认宿主如何关联插件路径、认证及选项，再决定是否迁移，避免重复注册或丢失原配置。
-- 固定 `@0.2.1` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
+- 固定 `@0.2.2` 便于复现。省略版本时由宿主选取版本。`magpie plugin update` 可能更新其他插件，请勿用它单独升级本插件。
 - 已通过 npm 安装的用户，升级或降级前须确认当前宿主的**单包替换方式以及认证/选项保留行为**；未确认前暂停操作，不直接重复执行 `plugin add`。旧版本也须经 npm 查询确认存在，不能假设仓库旧版本都已发布。[升级/回滚指南](<docs/OPTIMIZATION.md#11-升级与回退>)针对本地包/目录备份，不是已验证的 npm 定点降级流程。
 
 #### Docker 源码安装
@@ -92,7 +100,7 @@ magpie plugin add /path/to/agentrouter-magpie-plugin
 
 ### 2. 登录并绑定账号
 
-以下流程适用于已加载 0.2.1 的 Magpie。已有账号无需重新登录。新账号可从提供商页面添加，也可运行下方命令。
+以下流程适用于已加载 0.2.2 的 Magpie。已有账号无需重新登录。新账号可从提供商页面添加，也可运行下方命令。
 
 ```bash
 docker exec -it magpie magpie plugin login agentrouter
@@ -389,7 +397,7 @@ GitHub 签到依次执行以下步骤。获取站点配置 → 新建匿名 OAut
 | `ineligible` | 缺少必需配置、登录失效、需要授权、明确拒绝授权或用户 ID 不匹配，请核对账号 |
 | `captcha` | 0.2.2 起，明确要求验证码时停止，请在浏览器完成验证后手动签到 |
 
-#### 签到奖励（0.2.2 待发布）
+#### 签到奖励
 
 当前插件实例收到可归属的签到结果后，下一次成功读取余额时，用量卡片会追加一行「签到奖励」。时间按北京时间显示，跨日记录带日期。
 
