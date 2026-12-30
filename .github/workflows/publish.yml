@@ -1,0 +1,79 @@
+name: Publish to npm
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions: {}
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'ZhaoJun233/agentrouter-magpie-plugin' && github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      filename: ${{ steps.check.outputs.filename }}
+      integrity: ${{ steps.check.outputs.integrity }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Pack without lifecycle scripts
+        run: npm pack --ignore-scripts --json > "$RUNNER_TEMP/pack.json"
+      - name: Verify tag, master checks and registry version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/npm-release.cjs "$RUNNER_TEMP/pack.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: steps.check.outputs.filename != ''
+        with:
+          name: npm-package-${{ github.run_attempt }}
+          path: ${{ steps.check.outputs.filename }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: prepare
+    if: needs.prepare.outputs.artifact != ''
+    environment: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+      - name: Recheck refs and verify the exact tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILE: ${{ needs.prepare.outputs.filename }}
+          INTEGRITY: ${{ needs.prepare.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          for ref in refs/heads/master "$GITHUB_REF"; do
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)" = "$GITHUB_SHA"
+          done
+          test "sha512-$(openssl dgst -sha512 -binary "$FILE" | openssl base64 -A)" = "$INTEGRITY"
+      - name: Publish with npm trusted publishing
+        env:
+          FILE: ${{ needs.prepare.outputs.filename }}
+        run: npm publish "./$FILE" --ignore-scripts --access public --provenance --registry=https://registry.npmjs.org/

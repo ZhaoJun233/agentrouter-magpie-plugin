@@ -19,11 +19,38 @@ PR 正文必须填写 `## 改动说明`、`## 验证证据`、`## 风险与兼�
 ```bash
 npm test
 npm run test:policy
+node --test .github/scripts/npm-release.test.cjs
 python set-ar-headers.test.py
 npm pack --dry-run
 ```
 
 `npm run test:policy` 检查 PR 元数据规则，不能替代业务测试。记录实际版本、命令、结果与相关回归用例；未运行的项目应写明原因，不得将预期结果写成通过。打包预检应确认不包含凭据、本地数据或用户对话。
+
+## 维护者发布 npm 正式版
+
+[发布工作流](.github/workflows/publish.yml) 只响应本仓库新建的正式版标签。普通推送、PR 和更新已有标签都不会发布。插件直接分发 JavaScript，构建使用 `npm pack --ignore-scripts`。
+
+**首次配置**　限制仓库 `v*` 标签的创建、更新和删除权限，将 GitHub 的 `npm` 环境限制为 `v*.*.*` 标签。用有包写权限且启用双因素认证的 npm 账号，在 [包设置](https://www.npmjs.com/package/opencode-agentrouter-auth/access) 中核对 Trusted Publisher。选择 GitHub Actions，仓库填 `ZhaoJun233/agentrouter-magpie-plugin`，工作流文件填 `publish.yml`，环境填 `npm`。
+
+[npm 默认允许暂存发布](https://docs.npmjs.com/trusted-publishers/)，本流程还需开启 `npm publish`，无需单独授权 `npm dist-tag`。也可用 npm 11.15 及以上版本完成同一配置，已有绑定时先核对，不覆盖其他发布者。
+
+```bash
+npm trust list opencode-agentrouter-auth --registry=https://registry.npmjs.org/
+npm trust github opencode-agentrouter-auth --repo ZhaoJun233/agentrouter-magpie-plugin --file publish.yml --env npm --allow-publish --registry=https://registry.npmjs.org/
+```
+
+**每次发布**　通过 PR 更新 `package.json` 和版本文档。合并后，确认当前 `master` 的 CI 和 CodeQL 都通过，再从干净的本地 `master` 给该提交打标签。以下示例使用 Bash。
+
+```bash
+git pull --ff-only origin master
+tag="v$(node -p "require('./package.json').version")"
+git tag "$tag" HEAD
+git push origin "refs/tags/$tag"
+```
+
+标签必须为 `vX.Y.Z`，与包版本完全一致，且指向当前 `master`。工作流最多等待约 20 分钟确认同一提交的两项主分支检查。仅新版本高于 npm 的 `latest` 时，发布任务才会复核标签、主分支和压缩包 SHA-512，通过 OIDC 发布同一份压缩包及来源证明。无需在仓库配置 npm 密钥。
+
+发布后用 `npm view opencode-agentrouter-auth@latest version dist.integrity --registry=https://registry.npmjs.org/` 核对版本和摘要。若授权或检查暂时失败，修复后在 Actions 中重跑整个工作流。同版本同摘要会跳过，摘要冲突会报错。不要移动标签或覆盖已发布版本。工作流不创建 GitHub Release，也不部署服务器。
 
 ## 不可退让的兼容与安全边界
 
