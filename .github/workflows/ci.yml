@@ -36,6 +36,7 @@ jobs:
       # No install scripts, real credentials, gateway calls or account sign-ins.
       - run: npm test
       - run: npm run test:policy
+      - run: node --test .github/scripts/npm-release.test.cjs
       - run: python set-ar-headers.test.py
       - run: npm pack --dry-run
   gate:
