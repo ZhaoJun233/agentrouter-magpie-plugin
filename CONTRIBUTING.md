@@ -30,7 +30,9 @@ npm pack --dry-run
 
 [发布工作流](.github/workflows/publish.yml) 只响应本仓库新建的正式版标签。普通推送、PR 和更新已有标签都不会发布。插件直接分发 JavaScript，构建使用 `npm pack --ignore-scripts`。
 
-**首次配置**　限制仓库 `v*` 标签的创建、更新和删除权限，将 GitHub 的 `npm` 环境限制为正式版标签。用有包写权限且启用双因素认证的 npm 账号，在 [包设置](https://www.npmjs.com/package/opencode-agentrouter-auth/access) 中核对 Trusted Publisher。选择 GitHub Actions，仓库填 `ZhaoJun233/agentrouter-magpie-plugin`，工作流文件填 `publish.yml`，环境填 `npm`，仅允许发布。也可用 npm 11.15 及以上版本完成同一配置，已有绑定时先核对，不覆盖其他发布者。
+**首次配置**　限制仓库 `v*` 标签的创建、更新和删除权限，将 GitHub 的 `npm` 环境限制为 `v*.*.*` 标签。用有包写权限且启用双因素认证的 npm 账号，在 [包设置](https://www.npmjs.com/package/opencode-agentrouter-auth/access) 中核对 Trusted Publisher。选择 GitHub Actions，仓库填 `ZhaoJun233/agentrouter-magpie-plugin`，工作流文件填 `publish.yml`，环境填 `npm`。
+
+[npm 默认允许暂存发布](https://docs.npmjs.com/trusted-publishers/)，本流程还需开启 `npm publish`，无需单独授权 `npm dist-tag`。也可用 npm 11.15 及以上版本完成同一配置，已有绑定时先核对，不覆盖其他发布者。
 
 ```bash
 npm trust list opencode-agentrouter-auth --registry=https://registry.npmjs.org/
